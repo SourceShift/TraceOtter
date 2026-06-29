@@ -15,6 +15,7 @@ from .exporters import export_llamafactory
 from .eval import run_eval
 from .mix import run_mix
 from .onpolicy import DEFAULT_OUT_DIR, export_onpolicy
+from .reward import export_reward
 from .train import run_train
 from .targets import SUPPORTED_TARGETS, export_targets
 
@@ -62,6 +63,12 @@ def main() -> int:
     p_eval.add_argument("--predictions", required=True, type=Path, help="JSONL predictions keyed by episodeId")
     p_eval.add_argument("--out", required=True, type=Path, help="Directory for evaluation report artifacts")
     p_eval.add_argument("--holdout-ratio", type=float, default=1.0, help="Deterministic suffix split ratio to evaluate")
+
+    p_reward = sub.add_parser("export-reward", help="Export preference, process, verifiable, and verl reward artifacts")
+    p_reward.add_argument("--episodes", required=True, type=Path)
+    p_reward.add_argument("--eval", required=True, type=Path)
+    p_reward.add_argument("--out", required=True, type=Path)
+    p_reward.add_argument("--verl", type=Path)
 
     p_train = sub.add_parser("train", help="Validate and run LLaMA-Factory training")
     p_train.add_argument("--dataset", required=True, type=Path, help="Directory containing dataset_info.json, dataset JSON, and YAML config")
@@ -140,6 +147,13 @@ def main() -> int:
         episodes = _episodes_from_jsonl(args.episodes)
         result = run_eval(episodes, args.predictions, args.out, args.holdout_ratio)
         return _emit(args, result.report)
+    if args.cmd == "export-reward":
+        episodes = _episodes_from_jsonl(args.episodes)
+        try:
+            result = export_reward(episodes, args.eval, args.out, args.verl)
+        except (FileNotFoundError, ValueError) as exc:
+            return _emit(args, {"ok": False, "error": str(exc)})
+        return _emit(args, result)
     if args.cmd == "train":
         try:
             result = run_train(args.dataset, args.dry_run)

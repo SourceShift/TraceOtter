@@ -15,6 +15,7 @@ from traceotter.mix import run_mix
 from traceotter.onpolicy import export_onpolicy
 from traceotter.pipeline import run_pipeline
 from traceotter.quality import run_quality
+from traceotter.reward import export_reward
 from traceotter.skills import consolidate_skills
 from traceotter.targets import export_targets
 
@@ -595,6 +596,106 @@ def test_eval_cli_help_supports_json_mode() -> None:
     assert "--out" in completed.stdout
 
 
+def test_reward_export_writes_preferences_process_and_verifiable_rows(tmp_path: Path) -> None:
+    episodes = [
+        _reward_episode("good", "Fix parser", process_score=0.9, tests_passed=True),
+        _reward_episode("failed", "Break worker", status="failed", should_imitate=True, process_score=0.2, tests_passed=False, failure_modes=["test suite failed"]),
+    ]
+    eval_path = _write_reward_eval_report(tmp_path, {"good": 0.95, "failed": 0.1})
+
+    result = export_reward(episodes, eval_path, tmp_path / "reward")
+
+    preferences = read_jsonl(Path(result["artifacts"]["preferences"]))
+    process_rows = read_jsonl(Path(result["artifacts"]["processRewards"]))
+    verifiable_rows = read_jsonl(Path(result["artifacts"]["verifiableRewards"]))
+    assert result["positiveEpisodeIds"] == ["good"]
+    assert result["unsafeRejectedEpisodeIds"] == ["failed"]
+    assert preferences[0]["chosenEpisodeId"] == "good"
+    assert preferences[0]["rejectedEpisodeId"] == "failed"
+    assert preferences[0]["chosenScore"] > preferences[0]["rejectedScore"]
+    assert {row["episodeId"] for row in process_rows} == {"good", "failed"}
+    assert any(row["labels"]["hasVerificationCommand"] is True and row["reward"] > 0 for row in process_rows)
+    assert {row["reward"] for row in verifiable_rows} == {-1.0, 1.0}
+    assert Path(result["artifacts"]["rewardReport"]).exists()
+
+
+def test_reward_export_is_deterministic_for_shuffled_input(tmp_path: Path) -> None:
+    episodes = [
+        _reward_episode("b_good", "Fix B", process_score=0.8, tests_passed=True),
+        _reward_episode("a_bad", "Fix A badly", status="error", process_score=0.1, tests_passed=False),
+        _reward_episode("c_partial", "Investigate C", status="partial", should_imitate=False, process_score=0.3, tests_passed=None),
+    ]
+    eval_path = _write_reward_eval_report(tmp_path, {"b_good": 0.8, "a_bad": 0.0, "c_partial": 0.3})
+
+    first = export_reward(list(reversed(episodes)), eval_path, tmp_path / "first")
+    second = export_reward(episodes, eval_path, tmp_path / "second")
+
+    for key in ["preferences", "processRewards", "verifiableRewards"]:
+        assert Path(first["artifacts"][key]).read_text(encoding="utf-8") == Path(second["artifacts"][key]).read_text(encoding="utf-8")
+
+
+def test_failed_trace_never_becomes_reward_positive(tmp_path: Path) -> None:
+    failed = _reward_episode(
+        "failed_imitable",
+        "Unsafe successful-looking trace",
+        status="failed",
+        should_imitate=True,
+        process_score=0.99,
+        tests_passed=False,
+        failure_modes=["unsafe destructive command"],
+    )
+    good = _reward_episode("good", "Fix safely", process_score=0.7, tests_passed=True)
+    eval_path = _write_reward_eval_report(tmp_path, {"failed_imitable": 0.99, "good": 0.7})
+
+    result = export_reward([failed, good], eval_path, tmp_path / "reward")
+    preferences = read_jsonl(Path(result["artifacts"]["preferences"]))
+
+    assert "failed_imitable" not in result["positiveEpisodeIds"]
+    assert "failed_imitable" in result["unsafeRejectedEpisodeIds"]
+    assert all(row["chosenEpisodeId"] != "failed_imitable" for row in preferences)
+
+
+def test_reward_cli_writes_verl_artifacts(tmp_path: Path) -> None:
+    episodes_path = tmp_path / "episodes.jsonl"
+    write_jsonl(
+        episodes_path,
+        [
+            _reward_episode("good", "Fix CLI reward", process_score=0.9, tests_passed=True).to_dict(),
+            _reward_episode("bad", "Fail CLI reward", status="failed", process_score=0.1, tests_passed=False).to_dict(),
+        ],
+    )
+    eval_path = _write_reward_eval_report(tmp_path, {"good": 0.9, "bad": 0.1})
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "traceotter.cli",
+            "--json",
+            "export-reward",
+            "--episodes",
+            str(episodes_path),
+            "--eval",
+            str(eval_path),
+            "--out",
+            str(tmp_path / "reward"),
+            "--verl",
+            str(tmp_path / "verl"),
+        ],
+        check=True,
+        capture_output=True,
+        env=_subprocess_env(),
+        text=True,
+    )
+
+    payload = json.loads(completed.stdout)
+    assert payload["ok"] is True
+    assert Path(payload["artifacts"]["preferences"]).exists()
+    assert Path(payload["verl"]["dataset"]).exists()
+    assert Path(payload["verl"]["config"]).exists()
+    assert "algorithm: grpo\n" in Path(payload["verl"]["config"]).read_text(encoding="utf-8")
+
+
 def test_train_cli_dry_run_writes_metadata_without_running_training(tmp_path: Path) -> None:
     dataset_dir = _write_llamafactory_training_fixture(tmp_path)
 
@@ -794,6 +895,51 @@ def _eval_episode(episode_id: str, goal: str, tests_run: list[str], process_scor
         outcome=Outcome(status="completed", tests_run=tests_run, tests_passed=True),
         labels=Labels(should_imitate=True, process_score=process_score),
     )
+
+
+def _reward_episode(
+    episode_id: str,
+    goal: str,
+    *,
+    status: str = "completed",
+    should_imitate: bool = True,
+    process_score: float = 0.8,
+    tests_passed: bool | None = True,
+    failure_modes: list[str] | None = None,
+) -> Episode:
+    return Episode(
+        episode_id=episode_id,
+        source="fixture",
+        source_path="fixture.jsonl",
+        cwd="/repo",
+        repo="repo",
+        user_goal=goal,
+        task_type="bug_fix",
+        scope="single_file",
+        steps=[
+            Step(index=0, actor="assistant", action_kind="plan", summary="Plan the change", grounded_in_evidence=True),
+            Step(index=1, actor="assistant", action_kind="edit", summary="Patch the implementation", command="python -m pytest tests/test_reward.py"),
+            Step(index=2, actor="assistant", action_kind="test", summary="Run verification", command="pytest tests/test_reward.py", grounded_in_evidence=True),
+        ],
+        outcome=Outcome(status=status, tests_run=["pytest tests/test_reward.py"], tests_passed=tests_passed),
+        labels=Labels(should_imitate=should_imitate, process_score=process_score, failure_modes=failure_modes or []),
+    )
+
+
+def _write_reward_eval_report(tmp_path: Path, scores: dict[str, float]) -> Path:
+    path = tmp_path / "eval" / "report.json"
+    path.parent.mkdir()
+    cases = [
+        {
+            "episodeId": episode_id,
+            "processScore": score,
+            "verificationCoverage": 1.0,
+            "passed": score >= 0.5,
+        }
+        for episode_id, score in sorted(scores.items())
+    ]
+    path.write_text(json.dumps({"ok": True, "cases": cases}), encoding="utf-8")
+    return path
 
 
 def _target_episode(
