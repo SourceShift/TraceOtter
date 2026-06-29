@@ -13,6 +13,7 @@ from .quality import run_quality
 from .skills import consolidate_skills
 from .exporters import export_llamafactory
 from .eval import run_eval
+from .train import run_train
 
 
 def main() -> int:
@@ -53,6 +54,10 @@ def main() -> int:
     p_eval.add_argument("--predictions", required=True, type=Path, help="JSONL predictions keyed by episodeId")
     p_eval.add_argument("--out", required=True, type=Path, help="Directory for evaluation report artifacts")
     p_eval.add_argument("--holdout-ratio", type=float, default=1.0, help="Deterministic suffix split ratio to evaluate")
+
+    p_train = sub.add_parser("train", help="Validate and run LLaMA-Factory training")
+    p_train.add_argument("--dataset", required=True, type=Path, help="Directory containing dataset_info.json, dataset JSON, and YAML config")
+    p_train.add_argument("--dry-run", action="store_true", help="Validate inputs and print the training command without running training")
 
     p_pipe = sub.add_parser("pipeline", help="Run ingest + skill consolidation + LLaMA-Factory export")
     _add_roots(p_pipe)
@@ -105,6 +110,12 @@ def main() -> int:
         episodes = _episodes_from_jsonl(args.episodes)
         result = run_eval(episodes, args.predictions, args.out, args.holdout_ratio)
         return _emit(args, result.report)
+    if args.cmd == "train":
+        try:
+            result = run_train(args.dataset, args.dry_run)
+        except (FileNotFoundError, ValueError) as exc:
+            return _emit(args, {"ok": False, "error": str(exc)})
+        return _emit(args, result)
     if args.cmd in {"pipeline", "distill"}:
         report = run_pipeline(_roots_from_args(args), args.out, args.limit_files, args.max_events_per_file)
         return _emit(args, {"ok": True, **report})

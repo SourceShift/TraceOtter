@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -361,6 +362,88 @@ def test_eval_cli_help_supports_json_mode() -> None:
     assert "--out" in completed.stdout
 
 
+def test_train_cli_dry_run_writes_metadata_without_running_training(tmp_path: Path) -> None:
+    dataset_dir = _write_llamafactory_training_fixture(tmp_path)
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "traceotter.cli",
+            "--json",
+            "train",
+            "--dataset",
+            str(dataset_dir),
+            "--dry-run",
+        ],
+        check=True,
+        capture_output=True,
+        cwd=tmp_path,
+        env=_subprocess_env(),
+        text=True,
+    )
+
+    payload = json.loads(completed.stdout)
+    command = f"llamafactory-cli train {dataset_dir / 'llamafactory_sft.yaml'}"
+    run_dir = tmp_path / payload["runDir"]
+    metadata = json.loads((run_dir / "metadata.json").read_text(encoding="utf-8"))
+    assert payload["ok"] is True
+    assert payload["dryRun"] is True
+    assert payload["command"] == command
+    assert (run_dir / "train_command.txt").read_text(encoding="utf-8") == command + "\n"
+    assert (run_dir / "train_config.yaml").exists()
+    assert metadata["modelName"] == "Qwen/Qwen3-4B-Instruct-2507"
+    assert metadata["template"] == "qwen3_nothink"
+    assert metadata["cutoffLen"] == 8192
+    assert metadata["loraOutputPath"] == "saves/traceotter-qwen3-4b-lora"
+
+
+def test_train_cli_rejects_invalid_dataset_layout_before_execution(tmp_path: Path) -> None:
+    dataset_dir = tmp_path / "llamafactory"
+    dataset_dir.mkdir()
+    (dataset_dir / "dataset_info.json").write_text(
+        json.dumps({"traceotter_sft": {"file_name": "missing.json"}}),
+        encoding="utf-8",
+    )
+    (dataset_dir / "llamafactory_sft.yaml").write_text(
+        "\n".join(
+            [
+                "stage: sft",
+                "model_name_or_path: Qwen/Qwen3-4B-Instruct-2507",
+                "dataset: traceotter_sft",
+                "template: qwen3_nothink",
+                "output_dir: saves/traceotter-qwen3-4b-lora",
+                "cutoff_len: 8192",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "traceotter.cli",
+            "--json",
+            "train",
+            "--dataset",
+            str(dataset_dir),
+            "--dry-run",
+        ],
+        capture_output=True,
+        cwd=tmp_path,
+        env=_subprocess_env(),
+        text=True,
+    )
+
+    payload = json.loads(completed.stdout)
+    assert completed.returncode == 1
+    assert payload["ok"] is False
+    assert "Missing required file" in payload["error"]
+    assert not (tmp_path / ".traceotter").exists()
+
+
 def _eval_episode(episode_id: str, goal: str, tests_run: list[str], process_score: float, route_hint: str) -> Episode:
     return Episode(
         episode_id=episode_id,
@@ -403,3 +486,51 @@ def _quality_episode(
         outcome=Outcome(status=status, tests_run=tests_run or [], tests_passed=bool(tests_run)),
         labels=Labels(should_imitate=should_imitate, process_score=0.8),
     )
+
+
+def _write_llamafactory_training_fixture(tmp_path: Path) -> Path:
+    dataset_dir = tmp_path / "llamafactory"
+    dataset_dir.mkdir()
+    (dataset_dir / "traceotter_sft.json").write_text(
+        json.dumps(
+            [
+                {
+                    "instruction": "Given this coding-agent task, choose the route.",
+                    "input": "Fix the bug.",
+                    "output": "Run focused tests.",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (dataset_dir / "dataset_info.json").write_text(
+        json.dumps(
+            {
+                "traceotter_sft": {
+                    "file_name": "traceotter_sft.json",
+                    "columns": {"prompt": "instruction", "query": "input", "response": "output"},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (dataset_dir / "llamafactory_sft.yaml").write_text(
+        "\n".join(
+            [
+                "stage: sft",
+                "do_train: true",
+                "model_name_or_path: Qwen/Qwen3-4B-Instruct-2507",
+                "dataset: traceotter_sft",
+                "template: qwen3_nothink",
+                "output_dir: saves/traceotter-qwen3-4b-lora",
+                "cutoff_len: 8192",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return dataset_dir
+
+
+def _subprocess_env() -> dict[str, str]:
+    return {**os.environ, "PYTHONPATH": str(Path.cwd())}
