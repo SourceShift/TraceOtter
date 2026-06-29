@@ -41,3 +41,16 @@ kickoffs/
 .mini-ork/secrets/
 
 .mini-ork/locks/
+
+# mini-ork engine (symlinks to the installed orchestrator; local only, NOT part of TraceOtter)
+/bin/
+/lib/
+/recipes/
+/config/
+/db/
+/prompts/
+/gates/
+/hooks/
+/schemas/
+/scripts/
+/mcp/
