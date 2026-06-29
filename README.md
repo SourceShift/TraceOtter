@@ -25,6 +25,38 @@ python -m pip install -e ".[dev]"
 traceotter --json doctor
 ```
 
+## 5-Minute Quickstart
+
+This path uses only sanitized synthetic data from `examples/fixtures/`; it does
+not read private agent histories, call hosted services, send telemetry, or upload
+generated artifacts.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -U pip
+python -m pip install -e ".[dev]"
+python -m traceotter.cli --json doctor
+python -m traceotter.cli --json distill \
+  --jsonl examples/fixtures \
+  --out /tmp/traceotter-fixture-demo \
+  --limit-files 20
+pytest -q
+```
+
+Optional shell checks used by the OSS-readiness verifier:
+
+```bash
+bash -n bin/mini-ork-epics bin/mini-ork-scheduler
+```
+
+Some isolated verifier worktrees also provide
+`tests/integration/test_autonomous_epic_pipeline.sh`; run it there when present.
+
+Inspect `/tmp/traceotter-fixture-demo/` to see `episodes.jsonl`, `skills.json`,
+the quality report, and LLaMA-Factory export files created from the synthetic
+fixture.
+
 ## Distill JSONL History
 
 Use the engineer-friendly command when you have one or more folders of JSONL
@@ -117,4 +149,5 @@ python -m traceotter.cli --json doctor
 
 Local trajectories can contain private prompts, repository paths, code, and
 secrets. TraceOtter redacts obvious token patterns, but exported datasets should
-stay private until reviewed.
+stay private until reviewed. Public examples and tests should use the synthetic
+fixtures under [examples/fixtures](examples/fixtures/README.md).

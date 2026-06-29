@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11"]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install TraceOtter
+        run: |
+          python -m pip install -U pip
+          python -m pip install -e ".[dev]"
+
+      - name: Run tests
+        run: pytest -q
+
+      - name: Check shell entrypoints
+        run: bash -n bin/mini-ork-epics bin/mini-ork-scheduler
+
+      - name: Run integration pipeline
+        run: |
+          if [ -f tests/integration/test_autonomous_epic_pipeline.sh ]; then
+            bash tests/integration/test_autonomous_epic_pipeline.sh
+          else
+            echo "tests/integration/test_autonomous_epic_pipeline.sh is not present in this checkout"
+          fi
