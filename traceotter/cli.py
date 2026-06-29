@@ -14,6 +14,7 @@ from .skills import consolidate_skills
 from .exporters import export_llamafactory
 from .eval import run_eval
 from .mix import run_mix
+from .onpolicy import DEFAULT_OUT_DIR, export_onpolicy
 from .train import run_train
 from .targets import SUPPORTED_TARGETS, export_targets
 
@@ -65,6 +66,13 @@ def main() -> int:
     p_train = sub.add_parser("train", help="Validate and run LLaMA-Factory training")
     p_train.add_argument("--dataset", required=True, type=Path, help="Directory containing dataset_info.json, dataset JSON, and YAML config")
     p_train.add_argument("--dry-run", action="store_true", help="Validate inputs and print the training command without running training")
+
+    p_onpolicy = sub.add_parser("distill-onpolicy", help="Export OPD prompts and TRL-ready config")
+    p_onpolicy.add_argument("--episodes", required=True, type=Path, help="Normalized episodes.jsonl file")
+    p_onpolicy.add_argument("--student", required=True, help="Student model name or path")
+    p_onpolicy.add_argument("--teacher", required=True, help="Teacher model name or path")
+    p_onpolicy.add_argument("--out", type=Path, default=DEFAULT_OUT_DIR)
+    p_onpolicy.add_argument("--dry-run", action="store_true", help="Write artifacts only; do not call a teacher or train")
 
     p_mix = sub.add_parser("mix", help="Mix local episodes with public ADP/Open-SWE traces")
     p_mix.add_argument("--local", required=True, type=Path, help="Local TraceOtter episodes.jsonl")
@@ -138,6 +146,13 @@ def main() -> int:
         except (FileNotFoundError, ValueError) as exc:
             return _emit(args, {"ok": False, "error": str(exc)})
         return _emit(args, result)
+    if args.cmd == "distill-onpolicy":
+        episodes = _episodes_from_jsonl(args.episodes)
+        try:
+            result = export_onpolicy(episodes, args.out, student=args.student, teacher=args.teacher, dry_run=args.dry_run)
+        except ValueError as exc:
+            return _emit(args, {"ok": False, "error": str(exc)})
+        return _emit(args, {"ok": True, **result})
     if args.cmd == "mix":
         try:
             result = run_mix(args.local, args.adp, args.open_swe, args.local_weight, args.out)

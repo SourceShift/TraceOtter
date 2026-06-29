@@ -12,6 +12,7 @@ from traceotter.exporters import export_llamafactory
 from traceotter.io import read_jsonl, write_jsonl
 from traceotter.models import Episode, Labels, Outcome, Step
 from traceotter.mix import run_mix
+from traceotter.onpolicy import export_onpolicy
 from traceotter.pipeline import run_pipeline
 from traceotter.quality import run_quality
 from traceotter.skills import consolidate_skills
@@ -674,6 +675,110 @@ def test_train_cli_rejects_invalid_dataset_layout_before_execution(tmp_path: Pat
     assert payload["ok"] is False
     assert "Missing required file" in payload["error"]
     assert not (tmp_path / ".traceotter").exists()
+
+
+def test_onpolicy_export_builds_safe_non_leaking_prompts(tmp_path: Path) -> None:
+    leaked_target = "SECRET_TEACHER_TARGET_PATCH"
+    episode = Episode(
+        episode_id="opd_safe",
+        source="fixture",
+        source_path="/tmp/episode.jsonl",
+        cwd="/repo/app",
+        repo="repo/app",
+        user_goal="Fix the checkout total calculation",
+        task_type="bug_fix",
+        scope="single_file",
+        risk_class="medium",
+        steps=[
+            Step(index=0, actor="assistant", action_kind="plan", summary=f"Use {leaked_target} as the final answer"),
+            Step(index=1, actor="assistant", action_kind="artifact", summary="Write target artifact", output_digest=leaked_target),
+        ],
+        artifacts=[{"name": "answer.md", "content": leaked_target}],
+        outcome=Outcome(status="completed", tests_run=[f"pytest {leaked_target}"], tests_passed=True),
+    )
+
+    result = export_onpolicy([episode], tmp_path / "opd", student="student/model", teacher="teacher/model", dry_run=True)
+
+    prompt_text = Path(result["prompts"]).read_text(encoding="utf-8")
+    prompt_row = read_jsonl(Path(result["prompts"]))[0]
+    assert result["promptCount"] == 1
+    assert "Fix the checkout total calculation" in prompt_text
+    assert "repo/app" in prompt_text
+    assert leaked_target not in prompt_text
+    assert prompt_row["context"]["user_goal"] == "Fix the checkout total calculation"
+    assert prompt_row["provenance"]["episodeId"] == "opd_safe"
+
+
+def test_distill_onpolicy_cli_dry_run_writes_trl_artifacts_without_teacher_call(tmp_path: Path) -> None:
+    leaked_target = "SECRET_TEACHER_DRY_RUN_TARGET"
+    episodes_path = tmp_path / "episodes.jsonl"
+    write_jsonl(
+        episodes_path,
+        [
+            Episode(
+                episode_id="opd_cli",
+                source="fixture",
+                source_path="fixture.jsonl",
+                cwd="/repo",
+                repo="repo",
+                user_goal="Generate a migration checklist",
+                task_type="docs",
+                scope="multi_file",
+                steps=[
+                    Step(index=0, actor="assistant", action_kind="plan", summary=leaked_target),
+                    Step(index=1, actor="assistant", action_kind="test", summary="Verify", output_digest=leaked_target),
+                ],
+                outcome=Outcome(status="completed", tests_run=[leaked_target], tests_passed=True),
+            ).to_dict()
+        ],
+    )
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "traceotter.cli",
+            "--json",
+            "distill-onpolicy",
+            "--episodes",
+            str(episodes_path),
+            "--student",
+            "student/model",
+            "--teacher",
+            "teacher/model",
+            "--out",
+            str(tmp_path / "opd"),
+            "--dry-run",
+        ],
+        check=True,
+        capture_output=True,
+        env=_subprocess_env(),
+        text=True,
+    )
+
+    payload = json.loads(completed.stdout)
+    prompts = Path(payload["prompts"])
+    config = Path(payload["config"])
+    metadata_path = Path(payload["metadata"])
+    prompt_text = prompts.read_text(encoding="utf-8")
+    config_text = config.read_text(encoding="utf-8")
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    assert payload["ok"] is True
+    assert payload["dryRun"] is True
+    assert payload["promptCount"] == 1
+    assert prompts.exists()
+    assert config.exists()
+    assert metadata_path.exists()
+    assert "Generate a migration checklist" in prompt_text
+    assert leaked_target not in prompt_text
+    assert "trainer: trl" in config_text
+    assert "loss_type: reverse_kl" in config_text
+    assert "student_model: student/model" in config_text
+    assert "teacher_model: teacher/model" in config_text
+    assert metadata["dryRun"] is True
+    assert metadata["promptCount"] == 1
+    assert metadata["student"] == "student/model"
+    assert metadata["teacher"] == "teacher/model"
 
 
 def _eval_episode(episode_id: str, goal: str, tests_run: list[str], process_score: float, route_hint: str) -> Episode:
