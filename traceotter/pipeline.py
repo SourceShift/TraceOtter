@@ -6,8 +6,9 @@ from pathlib import Path
 
 from .adapters import discover_files, parse_file
 from .exporters import export_llamafactory
-from .io import write_json, write_jsonl
+from .io import read_jsonl, write_json, write_jsonl
 from .models import Episode
+from .quality import run_quality
 from .skills import consolidate_skills
 
 
@@ -47,14 +48,23 @@ def run_pipeline(roots: list[Path], out_dir: Path, limit_files: int | None = Non
     skills = consolidate_skills(episodes)
     skill_path = out_dir / "skills.json"
     write_json(skill_path, [skill.to_dict() for skill in skills])
-    lf = export_llamafactory(episodes, skills, out_dir / "llamafactory")
+    quality = run_quality(result["episode_path"], out_dir / "quality")
+    filtered_path = Path(quality["artifacts"]["filteredEpisodes"])
+    filtered_ids = {str(row.get("episodeId")) for row in read_jsonl(filtered_path)}
+    export_episodes = [episode for episode in episodes if episode.episode_id in filtered_ids]
+    lf = export_llamafactory(export_episodes, skills, out_dir / "llamafactory")
     report = {
         "episodes": len(episodes),
         "skills": len(skills),
         "episodePath": str(result["episode_path"]),
         "skillPath": str(skill_path),
+        "quality": {
+            "warnings": quality["warnings"],
+            "warningCounts": quality["warningCounts"],
+            "filteredEpisodes": quality["filteredEpisodes"],
+            "artifacts": quality["artifacts"],
+        },
         "llamafactory": lf,
     }
     write_json(out_dir / "report.json", report)
     return report
-

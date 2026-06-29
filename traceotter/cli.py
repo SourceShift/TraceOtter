@@ -9,6 +9,7 @@ from pathlib import Path
 from .io import read_jsonl, write_json
 from .models import Episode, Labels, Outcome, Step
 from .pipeline import ingest, run_pipeline
+from .quality import run_quality
 from .skills import consolidate_skills
 from .exporters import export_llamafactory
 from .eval import run_eval
@@ -40,6 +41,12 @@ def main() -> int:
     p_export.add_argument("--skills", type=Path)
     p_export.add_argument("--out", required=True, type=Path)
     p_export.add_argument("--dataset-name", default="traceotter_sft")
+
+    p_quality = sub.add_parser("quality", help="Scan episodes.jsonl for unsafe or low-quality training examples")
+    p_quality.add_argument("--episodes", required=True, type=Path)
+    p_quality.add_argument("--out", required=True, type=Path)
+    p_quality.add_argument("--fail-on", default="")
+    p_quality.add_argument("--adp-validate", action="store_true")
 
     p_eval = sub.add_parser("eval", help="Score JSONL predictions against held-out episodes")
     p_eval.add_argument("--episodes", required=True, type=Path, help="Normalized episodes.jsonl file")
@@ -91,6 +98,9 @@ def main() -> int:
                 )
         result = export_llamafactory(episodes, skills, args.out, args.dataset_name)
         return _emit(args, {"ok": True, **result})
+    if args.cmd == "quality":
+        result = run_quality(args.episodes, args.out, args.fail_on, args.adp_validate)
+        return _emit(args, result)
     if args.cmd == "eval":
         episodes = _episodes_from_jsonl(args.episodes)
         result = run_eval(episodes, args.predictions, args.out, args.holdout_ratio)

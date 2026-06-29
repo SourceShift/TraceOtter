@@ -8,8 +8,10 @@ from pathlib import Path
 from traceotter.adapters import parse_file
 from traceotter.eval import run_eval
 from traceotter.exporters import export_llamafactory
+from traceotter.io import read_jsonl, write_jsonl
 from traceotter.models import Episode, Labels, Outcome, Step
 from traceotter.pipeline import run_pipeline
+from traceotter.quality import run_quality
 
 
 def test_parse_codex_jsonl(tmp_path: Path) -> None:
@@ -106,6 +108,126 @@ def test_export_includes_useful_partial_episodes(tmp_path: Path) -> None:
     dataset = json.loads(Path(result["dataset"]).read_text(encoding="utf-8"))
     assert len(dataset) == 1
     assert "focused verification not recorded" in dataset[0]["output"]
+
+
+def test_quality_reports_and_filters_unsafe_episodes(tmp_path: Path) -> None:
+    episodes = [
+        _quality_episode("safe", "Fix a bug", tests_run=["pytest tests/test_app.py"]),
+        _quality_episode("secret", "Rotate leaked token sk-1234567890abcdef1234567890abcdef", tests_run=["pytest tests/test_app.py"]),
+        _quality_episode("duplicate_a", "Refactor parser", tests_run=["pytest tests/test_parser.py"]),
+        _quality_episode("duplicate_b", "Refactor parser", tests_run=["pytest tests/test_parser.py"]),
+        _quality_episode("failed_imitable", "Fix failing worker", status="failed", should_imitate=True, tests_run=["pytest tests/test_worker.py"]),
+        _quality_episode("overlong", "Summarize huge trace", summary="x" * 33_000, tests_run=["pytest tests/test_huge.py"]),
+    ]
+    path = tmp_path / "episodes.jsonl"
+    write_jsonl(path, (episode.to_dict() for episode in episodes))
+
+    report = run_quality(path, tmp_path / "quality")
+
+    warning_counts = report["warningCounts"]
+    assert warning_counts["secret"] == 1
+    assert warning_counts["duplicate"] == 1
+    assert warning_counts["failed_trace"] == 1
+    assert warning_counts["overlong"] == 1
+    assert report["sourceCounts"]["fixture"] == 6
+    assert report["taskTypeCounts"]["bug_fix"] == 6
+    assert report["statusCounts"]["completed"] == 5
+    filtered = read_jsonl(Path(report["artifacts"]["filteredEpisodes"]))
+    assert [row["episodeId"] for row in filtered] == ["safe", "duplicate_a"]
+    assert Path(report["artifacts"]["report"]).exists()
+    assert Path(report["artifacts"]["markdown"]).exists()
+    assert Path(report["artifacts"]["warnings"]).exists()
+
+
+def test_quality_flags_empty_noisy_missing_verification_and_adp(tmp_path: Path) -> None:
+    rows = [
+        _quality_episode("empty_goal", "", tests_run=["pytest tests/test_goal.py"]).to_dict(),
+        _quality_episode("noisy", "Inspect logs", noisy=True, task_type="analysis", tests_run=["pytest tests/test_logs.py"]).to_dict(),
+        _quality_episode("missing_verification", "Fix without tests", tests_run=[]).to_dict(),
+        {
+            "episodeId": "bad_adp",
+            "source": "fixture",
+            "sourcePath": "fixture.jsonl",
+            "userGoal": "Bad schema",
+            "steps": [{"index": 0, "actor": "assistant", "summary": "Missing action kind"}],
+            "outcome": {"status": "completed", "testsRun": ["pytest tests/test_schema.py"]},
+        },
+    ]
+    path = tmp_path / "episodes.jsonl"
+    write_jsonl(path, rows)
+
+    report = run_quality(path, tmp_path / "quality", adp_validate=True)
+
+    warning_counts = report["warningCounts"]
+    assert warning_counts["empty_goal"] == 1
+    assert warning_counts["noisy_only"] == 1
+    assert warning_counts["missing_verification"] == 1
+    assert warning_counts["adp_schema"] >= 1
+    warnings = read_jsonl(Path(report["artifacts"]["warnings"]))
+    assert any(row["episodeId"] == "bad_adp" and row["type"] == "adp_schema" for row in warnings)
+
+
+def test_quality_cli_fail_on_returns_nonzero(tmp_path: Path) -> None:
+    path = tmp_path / "episodes.jsonl"
+    write_jsonl(path, [_quality_episode("secret", "Fix token secret=1234567890abcdef", tests_run=["pytest tests/test_secret.py"]).to_dict()])
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "traceotter.cli",
+            "--json",
+            "quality",
+            "--episodes",
+            str(path),
+            "--out",
+            str(tmp_path / "quality"),
+            "--fail-on",
+            "secret,duplicate",
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+    assert completed.returncode == 1
+    payload = json.loads(completed.stdout)
+    assert payload["ok"] is False
+    assert payload["failingWarningTypes"] == ["secret"]
+
+
+def test_filtered_episodes_export_to_llamafactory(tmp_path: Path) -> None:
+    path = tmp_path / "episodes.jsonl"
+    write_jsonl(
+        path,
+        [
+            _quality_episode("safe", "Fix safe bug", tests_run=["pytest tests/test_safe.py"]).to_dict(),
+            _quality_episode("empty_goal", "", tests_run=["pytest tests/test_empty.py"]).to_dict(),
+        ],
+    )
+    report = run_quality(path, tmp_path / "quality")
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "traceotter.cli",
+            "--json",
+            "export-llamafactory",
+            "--episodes",
+            report["artifacts"]["filteredEpisodes"],
+            "--out",
+            str(tmp_path / "llamafactory"),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    payload = json.loads(completed.stdout)
+    dataset = json.loads(Path(payload["dataset"]).read_text(encoding="utf-8"))
+    assert payload["ok"] is True
+    assert len(dataset) == 1
+    assert "Fix safe bug" in dataset[0]["input"]
 
 
 def test_distill_cli_accepts_generic_jsonl_root(tmp_path: Path) -> None:
@@ -251,4 +373,33 @@ def _eval_episode(episode_id: str, goal: str, tests_run: list[str], process_scor
         ],
         outcome=Outcome(status="completed", tests_run=tests_run, tests_passed=True),
         labels=Labels(should_imitate=True, process_score=process_score),
+    )
+
+
+def _quality_episode(
+    episode_id: str,
+    goal: str,
+    *,
+    status: str = "completed",
+    should_imitate: bool = True,
+    tests_run: list[str] | None = None,
+    summary: str = "Edit the file and verify the fix.",
+    noisy: bool = False,
+    task_type: str = "bug_fix",
+) -> Episode:
+    return Episode(
+        episode_id=episode_id,
+        source="fixture",
+        source_path="fixture.jsonl",
+        cwd="/repo",
+        repo="repo",
+        user_goal=goal,
+        task_type=task_type,
+        scope="single_file",
+        steps=[
+            Step(index=0, actor="assistant", action_kind="plan", summary=summary, noisy=noisy),
+            Step(index=1, actor="assistant", action_kind="edit", summary=summary, noisy=noisy),
+        ],
+        outcome=Outcome(status=status, tests_run=tests_run or [], tests_passed=bool(tests_run)),
+        labels=Labels(should_imitate=should_imitate, process_score=0.8),
     )
