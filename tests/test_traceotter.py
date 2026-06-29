@@ -11,6 +11,7 @@ from traceotter.eval import run_eval
 from traceotter.exporters import export_llamafactory
 from traceotter.io import read_jsonl, write_jsonl
 from traceotter.models import Episode, Labels, Outcome, Step
+from traceotter.mix import run_mix
 from traceotter.pipeline import run_pipeline
 from traceotter.quality import run_quality
 
@@ -229,6 +230,132 @@ def test_filtered_episodes_export_to_llamafactory(tmp_path: Path) -> None:
     assert payload["ok"] is True
     assert len(dataset) == 1
     assert "Fix safe bug" in dataset[0]["input"]
+
+
+def test_mix_local_only_weights_export_and_preserves_unique_episode_file(tmp_path: Path) -> None:
+    local = tmp_path / "local.jsonl"
+    write_jsonl(local, [_quality_episode("local_one", "Fix local parser", tests_run=["pytest tests/test_parser.py"]).to_dict()])
+
+    report = run_mix(local, [], [], 3.0, tmp_path / "mixed")
+
+    episodes = read_jsonl(Path(report["episodePath"]))
+    dataset = json.loads(Path(report["llamafactory"]["dataset"]).read_text(encoding="utf-8"))
+    mix_report = json.loads((tmp_path / "mixed" / "mix_report.json").read_text(encoding="utf-8"))
+    assert len(episodes) == 1
+    assert len(dataset) == 3
+    assert report["rawSourceCounts"] == {"local": 1}
+    assert report["weightedSourceCounts"] == {"local": 3.0}
+    assert report["exportSourceCounts"] == {"local": 3}
+    assert mix_report["localWeight"] == 3.0
+    assert all(row["provenance"]["source"] == "local" for row in dataset)
+    assert Path(report["llamafactory"]["dataset"]).name == "traceotter_mixed_sft.json"
+    assert (tmp_path / "mixed" / "llamafactory" / "dataset_info.json").exists()
+    assert (tmp_path / "mixed" / "llamafactory" / "llamafactory_sft.yaml").exists()
+
+
+def test_mix_normalizes_adp_and_open_swe_with_source_stats_and_provenance(tmp_path: Path) -> None:
+    local = tmp_path / "local.jsonl"
+    adp = tmp_path / "adp"
+    open_swe = tmp_path / "open_swe.jsonl"
+    adp.mkdir()
+    write_jsonl(local, [_quality_episode("local_one", "Fix local bug", tests_run=["pytest tests/test_local.py"]).to_dict()])
+    (adp / "records.json").write_text(
+        json.dumps(
+            [
+                {
+                    "id": "adp-one",
+                    "user_goal": "Repair API handler",
+                    "repo": "public/api",
+                    "steps": [
+                        {"role": "user", "content": "Repair API handler"},
+                        {"role": "assistant", "summary": "Edit handler and run pytest tests/test_api.py", "command": "pytest tests/test_api.py"},
+                    ],
+                    "outcome": {"status": "completed", "tests_run": ["pytest tests/test_api.py"]},
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    open_swe.write_text(
+        "\n".join(
+            json.dumps(row)
+            for row in [
+                {
+                    "instance_id": "swe-one",
+                    "problem_statement": "Fix CLI help",
+                    "repository": "public/cli",
+                    "trajectory": ["Inspect parser", "Patch help text", "Run pytest tests/test_cli.py"],
+                    "tests": ["pytest tests/test_cli.py"],
+                },
+                {"instance_id": "bad", "trajectory": "not a list"},
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "traceotter.cli",
+            "--json",
+            "mix",
+            "--local",
+            str(local),
+            "--adp",
+            str(adp),
+            "--open-swe",
+            str(open_swe),
+            "--local-weight",
+            "2",
+            "--out",
+            str(tmp_path / "mixed"),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    payload = json.loads(completed.stdout)
+    episodes = read_jsonl(Path(payload["episodePath"]))
+    dataset = json.loads(Path(payload["llamafactory"]["dataset"]).read_text(encoding="utf-8"))
+    assert payload["ok"] is True
+    assert payload["rawSourceCounts"] == {"adp": 1, "local": 1, "open_swe": 1}
+    assert payload["weightedSourceCounts"] == {"adp": 1.0, "local": 2.0, "open_swe": 1.0}
+    assert len(payload["recordsSkipped"]) == 1
+    assert {row["source"] for row in episodes} == {"local", "adp", "open_swe"}
+    assert [row["provenance"]["source"] for row in dataset].count("local") == 2
+    assert {row["provenance"]["source"] for row in dataset} == {"local", "adp", "open_swe"}
+    assert "traceotter_mixed_sft" in json.loads((tmp_path / "mixed" / "llamafactory" / "dataset_info.json").read_text(encoding="utf-8"))
+
+
+def test_mix_cli_rejects_non_positive_local_weight(tmp_path: Path) -> None:
+    local = tmp_path / "local.jsonl"
+    write_jsonl(local, [_quality_episode("local_one", "Fix local bug", tests_run=["pytest tests/test_local.py"]).to_dict()])
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "traceotter.cli",
+            "--json",
+            "mix",
+            "--local",
+            str(local),
+            "--local-weight",
+            "0",
+            "--out",
+            str(tmp_path / "mixed"),
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+    payload = json.loads(completed.stdout)
+    assert completed.returncode == 1
+    assert payload["ok"] is False
+    assert "--local-weight must be a positive numeric value" in payload["error"]
 
 
 def test_distill_cli_accepts_generic_jsonl_root(tmp_path: Path) -> None:

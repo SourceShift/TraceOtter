@@ -13,6 +13,7 @@ from .quality import run_quality
 from .skills import consolidate_skills
 from .exporters import export_llamafactory
 from .eval import run_eval
+from .mix import run_mix
 from .train import run_train
 
 
@@ -58,6 +59,13 @@ def main() -> int:
     p_train = sub.add_parser("train", help="Validate and run LLaMA-Factory training")
     p_train.add_argument("--dataset", required=True, type=Path, help="Directory containing dataset_info.json, dataset JSON, and YAML config")
     p_train.add_argument("--dry-run", action="store_true", help="Validate inputs and print the training command without running training")
+
+    p_mix = sub.add_parser("mix", help="Mix local episodes with public ADP/Open-SWE traces")
+    p_mix.add_argument("--local", required=True, type=Path, help="Local TraceOtter episodes.jsonl")
+    p_mix.add_argument("--adp", action="append", type=Path, default=[], help="ADP JSON/JSONL file or directory")
+    p_mix.add_argument("--open-swe", action="append", type=Path, default=[], help="Open-SWE JSON/JSONL file or directory")
+    p_mix.add_argument("--local-weight", type=float, default=1.0, help="Positive local export weighting")
+    p_mix.add_argument("--out", required=True, type=Path)
 
     p_pipe = sub.add_parser("pipeline", help="Run ingest + skill consolidation + LLaMA-Factory export")
     _add_roots(p_pipe)
@@ -113,6 +121,12 @@ def main() -> int:
     if args.cmd == "train":
         try:
             result = run_train(args.dataset, args.dry_run)
+        except (FileNotFoundError, ValueError) as exc:
+            return _emit(args, {"ok": False, "error": str(exc)})
+        return _emit(args, result)
+    if args.cmd == "mix":
+        try:
+            result = run_mix(args.local, args.adp, args.open_swe, args.local_weight, args.out)
         except (FileNotFoundError, ValueError) as exc:
             return _emit(args, {"ok": False, "error": str(exc)})
         return _emit(args, result)
