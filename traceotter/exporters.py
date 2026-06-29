@@ -40,10 +40,16 @@ def export_llamafactory(episodes: list[Episode], skills: list[Skill], out_dir: P
 
 
 def _should_export_for_sft(episode: Episode) -> bool:
-    if episode.labels.should_imitate or episode.outcome.status == "completed":
-        return True
     if episode.outcome.status in {"failed", "crash"}:
         return False
+    if episode.outcome.status == "completed":
+        # A "completed" trace is only a positive example with verification and no
+        # negative signals — finishing alone is not enough (BUG-001).
+        if episode.outcome.tests_passed is False or episode.labels.failure_modes:
+            return False
+        return episode.labels.should_imitate or episode.outcome.tests_passed is True
+    if episode.labels.should_imitate:
+        return True
     if not episode.steps or not episode.user_goal.strip():
         return False
     if all(step.noisy for step in episode.steps):

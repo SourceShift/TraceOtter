@@ -34,7 +34,12 @@ def run_train(dataset_dir: Path, dry_run: bool = False) -> dict[str, object]:
 
     run_dir = _write_run_metadata(dataset_dir, config_path, config, command, dry_run, executable)
     if not dry_run:
-        subprocess.run(command, check=True)
+        try:
+            subprocess.run(command, check=True)
+        except subprocess.CalledProcessError as exc:
+            raise TrainValidationError(
+                f"llamafactory-cli training failed (exit {exc.returncode}): {' '.join(command)}"
+            ) from exc
 
     return {
         "ok": True,
@@ -135,9 +140,16 @@ def _write_run_metadata(
     dry_run: bool,
     executable: str | None,
 ) -> Path:
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    run_dir = Path(".traceotter") / "runs" / timestamp
-    run_dir.mkdir(parents=True, exist_ok=False)
+    base = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+    suffix = 0
+    while True:
+        name = f"{base}Z" if suffix == 0 else f"{base}-{suffix}Z"
+        run_dir = Path(".traceotter") / "runs" / name
+        try:
+            run_dir.mkdir(parents=True, exist_ok=False)
+            break
+        except FileExistsError:
+            suffix += 1
     (run_dir / "train_command.txt").write_text(" ".join(command) + "\n", encoding="utf-8")
     (run_dir / "train_config.yaml").write_text(config_path.read_text(encoding="utf-8"), encoding="utf-8")
     metadata = {

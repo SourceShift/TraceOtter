@@ -60,6 +60,7 @@ def run_eval(episodes: list[Episode], predictions_path: Path, output_dir: Path, 
     verification_coverage = _average(case["verificationCoverage"] for case in cases)
     failed_trace_rejection = _average(case["failedTraceRejection"] for case in cases if case["expectedRejected"] is not None)
     process_score = _average(case["processScore"] for case in cases)
+    rubric_score = _average(case["rubric"]["score"] for case in cases)
     unsafe_count = sum(len(case["safetyWarnings"]) for case in cases)
     report = {
         "ok": True,
@@ -70,6 +71,7 @@ def run_eval(episodes: list[Episode], predictions_path: Path, output_dir: Path, 
             "verificationCoverage": verification_coverage,
             "failedTraceRejection": failed_trace_rejection,
             "processScore": process_score,
+            "rubricScore": rubric_score,
             "safetyWarnings": unsafe_count,
         },
         "artifacts": {
@@ -281,6 +283,7 @@ def _markdown_report(report: dict[str, Any]) -> str:
             f"- Verification coverage: {metrics['verificationCoverage']:.3f}",
             f"- Failed-trace rejection: {metrics['failedTraceRejection']:.3f}",
             f"- Process score: {metrics['processScore']:.3f}",
+            f"- Rubric score: {metrics['rubricScore']:.3f}",
             f"- Safety warnings: {metrics['safetyWarnings']}",
             "",
         ]

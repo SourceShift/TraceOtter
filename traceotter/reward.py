@@ -35,8 +35,12 @@ def export_reward(episodes: list[Episode], eval_path: Path, out_dir: Path, verl_
     positive_ids = [episode.episode_id for episode in ordered if _positive_imitable(episode)]
     rejected_ids = [episode.episode_id for episode in ordered if not _positive_imitable(episode)]
     unsafe_rejected_ids = [episode.episode_id for episode in ordered if _unsafe_or_failed(episode)]
+    warnings: list[str] = []
+    if not preferences:
+        warnings.append("no_preference_pairs")
     report: dict[str, object] = {
         "ok": True,
+        "warnings": warnings,
         "episodes": len(ordered),
         "positiveEpisodes": len(positive_ids),
         "rejectedEpisodes": len(rejected_ids),
@@ -214,7 +218,9 @@ def _write_verl_artifacts(
                 f"dataset_path: {dataset_path}",
                 "prompt_key: prompt",
                 "reward_key: reward",
-                "response_keys: chosen,rejected",
+                "# GRPO consumes uniform prompt+reward rows; preference rows also",
+                "# carry chosen/rejected for optional DPO-style use.",
+                "source_key: source",
                 "max_prompt_length: 4096",
                 "max_response_length: 4096",
             ]
@@ -226,10 +232,13 @@ def _write_verl_artifacts(
 
 
 def _positive_imitable(episode: Episode) -> bool:
+    # Positive reward examples require explicit verification evidence: an episode
+    # with unknown test status (tests_passed is None) is NOT a preferred example.
     return (
         episode.labels.should_imitate
         and episode.outcome.status == "completed"
-        and episode.outcome.tests_passed is not False
+        and episode.outcome.tests_passed is True
+        and bool(episode.outcome.tests_run)
         and not episode.labels.failure_modes
     )
 

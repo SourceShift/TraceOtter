@@ -88,7 +88,11 @@ def discover_public_files(paths: Iterable[Path]) -> list[Path]:
 
 
 def load_public_episodes(path: Path, source: str) -> tuple[list[Episode], list[dict[str, object]]]:
-    rows = _read_public_rows(path)
+    try:
+        rows = _read_public_rows(path)
+    except (json.JSONDecodeError, ValueError, TypeError, OSError) as exc:
+        # A single corrupt public file should be recorded, not abort the whole mix.
+        return [], [{"source": source, "path": str(path), "index": -1, "reason": f"file parse error: {exc}"}]
     episodes: list[Episode] = []
     skipped: list[dict[str, object]] = []
     for index, row in enumerate(rows):
@@ -165,11 +169,14 @@ def source_counts(episodes: list[Episode]) -> dict[str, int]:
     return dict(sorted(counts.items()))
 
 
-def weighted_source_counts(episodes: list[Episode], local_weight: float) -> dict[str, float]:
-    counts: dict[str, float] = {}
+def weighted_source_counts(episodes: list[Episode], local_weight: float) -> dict[str, int]:
+    # Report the integer replication actually used by weighted_export_episodes so
+    # the report and the generated dataset agree.
+    local_copies = max(1, math.ceil(local_weight))
+    counts: dict[str, int] = {}
     for episode in episodes:
-        weight = local_weight if episode.source == "local" else 1.0
-        counts[episode.source] = counts.get(episode.source, 0.0) + weight
+        weight = local_copies if episode.source == "local" else 1
+        counts[episode.source] = counts.get(episode.source, 0) + weight
     return dict(sorted(counts.items()))
 
 

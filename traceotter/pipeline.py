@@ -13,6 +13,12 @@ from .skills import consolidate_skills
 
 
 def ingest(roots: list[Path], out_dir: Path, limit_files: int | None = None, max_events_per_file: int | None = None) -> dict[str, object]:
+    missing_roots = [str(root) for root in roots if not root.exists()]
+    # A mistyped path should be a clear error, not a silent empty success.
+    if roots and len(missing_roots) == len(roots):
+        raise FileNotFoundError(
+            "None of the supplied input roots exist: " + ", ".join(missing_roots)
+        )
     files = discover_files(roots)
     if limit_files:
         files = files[:limit_files]
@@ -32,13 +38,14 @@ def ingest(roots: list[Path], out_dir: Path, limit_files: int | None = None, max
         out_dir / "manifest.json",
         {
             "roots": [str(root) for root in roots],
+            "missingRoots": missing_roots,
             "filesDiscovered": len(files),
             "episodesWritten": len(episodes),
             "skipped": skipped,
             "episodePath": str(episode_path),
         },
     )
-    return {"episodes": episodes, "episode_path": episode_path, "files": len(files), "skipped": skipped}
+    return {"episodes": episodes, "episode_path": episode_path, "files": len(files), "skipped": skipped, "missing_roots": missing_roots}
 
 
 def run_pipeline(roots: list[Path], out_dir: Path, limit_files: int | None = None, max_events_per_file: int | None = None) -> dict[str, object]:

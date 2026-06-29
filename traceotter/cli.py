@@ -104,8 +104,13 @@ def main() -> int:
     if args.cmd == "doctor":
         return _emit(args, {"ok": True, "package": "traceotter", "adapters": ["codex_jsonl", "claude_jsonl", "mini_ork_run"], "trainerExport": "llamafactory"})
     if args.cmd == "ingest":
-        result = ingest(_roots_from_args(args), args.out, args.limit_files, args.max_events_per_file)
-        return _emit(args, {"ok": True, "episodes": len(result["episodes"]), "files": result["files"], "skipped": result["skipped"], "episodePath": str(result["episode_path"])})
+        try:
+            result = ingest(_roots_from_args(args), args.out, args.limit_files, args.max_events_per_file)
+        except FileNotFoundError as exc:
+            return _emit(args, {"ok": False, "error": str(exc)})
+        episodes = result["episodes"]
+        assert isinstance(episodes, list)
+        return _emit(args, {"ok": True, "episodes": len(episodes), "files": result["files"], "skipped": result["skipped"], "missingRoots": result["missing_roots"], "episodePath": str(result["episode_path"])})
     if args.cmd == "consolidate":
         episodes = _episodes_from_jsonl(args.episodes)
         skills = consolidate_skills(episodes, min_support=args.min_support)
@@ -144,8 +149,11 @@ def main() -> int:
         result = run_quality(args.episodes, args.out, args.fail_on, args.adp_validate)
         return _emit(args, result)
     if args.cmd == "eval":
-        episodes = _episodes_from_jsonl(args.episodes)
-        result = run_eval(episodes, args.predictions, args.out, args.holdout_ratio)
+        try:
+            episodes = _episodes_from_jsonl(args.episodes)
+            result = run_eval(episodes, args.predictions, args.out, args.holdout_ratio)
+        except (FileNotFoundError, ValueError) as exc:
+            return _emit(args, {"ok": False, "error": str(exc)})
         return _emit(args, result.report)
     if args.cmd == "export-reward":
         episodes = _episodes_from_jsonl(args.episodes)
@@ -174,7 +182,10 @@ def main() -> int:
             return _emit(args, {"ok": False, "error": str(exc)})
         return _emit(args, result)
     if args.cmd in {"pipeline", "distill"}:
-        report = run_pipeline(_roots_from_args(args), args.out, args.limit_files, args.max_events_per_file)
+        try:
+            report = run_pipeline(_roots_from_args(args), args.out, args.limit_files, args.max_events_per_file)
+        except FileNotFoundError as exc:
+            return _emit(args, {"ok": False, "error": str(exc)})
         return _emit(args, {"ok": True, **report})
     raise AssertionError(args.cmd)
 

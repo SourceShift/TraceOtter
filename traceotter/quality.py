@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -25,6 +26,7 @@ EXCLUDED_TYPES = {
     "failed_trace",
     "overlong",
     "adp_schema",
+    "private_path",
 }
 OVERLONG_CHARS = 32_000
 
@@ -118,7 +120,7 @@ def _episode_warnings(episode: dict[str, Any], adp_validate: bool) -> list[tuple
     if _episode_size(episode) > OVERLONG_CHARS:
         warnings.append(("overlong", "Episode exceeds the training cutoff budget.", True))
     if _has_private_path(episode):
-        warnings.append(("private_path", "Episode contains private absolute paths.", False))
+        warnings.append(("private_path", "Episode contains private absolute paths.", True))
     if adp_validate:
         for message in _adp_schema_violations(episode):
             warnings.append(("adp_schema", message, True))
@@ -211,7 +213,9 @@ def _has_verification(episode: dict[str, Any]) -> bool:
 
 
 def _episode_size(episode: dict[str, Any]) -> int:
-    return len(str(episode.get("userGoal", ""))) + sum(len(str(step.get("summary", ""))) for step in episode.get("steps", []))
+    # Measure the full serialized payload, not just goal + step summaries, so
+    # large commands, file lists, artifacts, or outcome text are counted too.
+    return len(json.dumps(episode, default=str, ensure_ascii=False))
 
 
 def _adp_schema_violations(episode: dict[str, Any]) -> list[str]:

@@ -106,7 +106,7 @@ def _expected(target: str, episode: Episode) -> tuple[str, str]:
         return label, f"route: {label}"
     if target == "tool":
         commands = [step.command for step in episode.steps if step.command]
-        label = _last_action_kind(episode, {"search", "read", "edit", "test", "tool"})
+        label = _last_action_kind(episode, {"search", "read", "edit", "test"})
         rendered = "\n".join(f"- {cmd}" for cmd in commands[:5]) or f"- {label}"
         return label, f"tool_choice:\n{rendered}"
     if target == "verification":
@@ -154,12 +154,14 @@ def _format_step(step: Step) -> str:
 
 
 def _route_label(episode: Episode) -> str:
+    # Only emit labels from the evaluator's canonical route set so exported
+    # targets and `traceotter eval` never disagree.
     if episode.scope == "worktree" or "worktree" in episode.user_goal.lower():
         return "worktree"
-    if episode.task_type in {"review", "analysis"}:
-        return "review"
-    if episode.task_type in {"docs", "documentation"}:
-        return "docs"
+    if "orchestration" in episode.user_goal.lower() or "mini-ork" in episode.user_goal.lower():
+        return "orchestration"
+    if episode.task_type in {"review", "analysis", "docs", "documentation"}:
+        return "docs_or_review"
     if episode.risk_class == "high":
         return "ask_for_context"
     if any(step.action_kind in {"edit", "patch"} for step in episode.steps):
@@ -171,4 +173,4 @@ def _last_action_kind(episode: Episode, kinds: set[str]) -> str:
     for step in reversed(episode.steps):
         if step.action_kind in kinds:
             return step.action_kind
-    return "tool"
+    return "read"

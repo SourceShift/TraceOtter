@@ -6,8 +6,10 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from .exporters import _should_export_for_sft
 from .io import write_json, write_jsonl
 from .models import Episode
+from .redact import redact_text
 
 
 DEFAULT_OUT_DIR = Path(".traceotter/onpolicy")
@@ -24,9 +26,12 @@ def export_onpolicy(
 ) -> dict[str, Any]:
     """Write OPD prompt, config, and metadata artifacts without launching training."""
 
-    records = [build_prompt_record(episode) for episode in episodes if episode.user_goal.strip()]
+    # OPD must honor the same quality gate as SFT: never build prompts from
+    # failed, unsafe, or reviewed-and-rejected episodes.
+    eligible = [ep for ep in episodes if ep.user_goal.strip() and _should_export_for_sft(ep)]
+    records = [build_prompt_record(episode) for episode in eligible]
     if not records:
-        raise ValueError("No episodes with userGoal were available for on-policy distillation")
+        raise ValueError("No eligible (imitable, non-failed) episodes were available for on-policy distillation")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     prompts_path = out_dir / "prompts.jsonl"
@@ -77,9 +82,9 @@ def export_onpolicy(
 
 def build_prompt_record(episode: Episode) -> dict[str, Any]:
     safe_context = {
-        "user_goal": episode.user_goal,
+        "user_goal": redact_text(episode.user_goal, 1000),
         "repo": episode.repo,
-        "cwd": episode.cwd,
+        "cwd": redact_text(episode.cwd, 400),
         "task_type": episode.task_type,
         "scope": episode.scope,
         "risk_class": episode.risk_class,

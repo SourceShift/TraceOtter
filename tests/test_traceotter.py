@@ -8,7 +8,7 @@ from pathlib import Path
 
 from traceotter.adapters import parse_file
 from traceotter.eval import run_eval
-from traceotter.exporters import export_llamafactory
+from traceotter.exporters import _should_export_for_sft, export_llamafactory
 from traceotter.io import read_jsonl, write_jsonl
 from traceotter.models import Episode, Labels, Outcome, Step
 from traceotter.mix import run_mix
@@ -1051,3 +1051,73 @@ def _write_llamafactory_training_fixture(tmp_path: Path) -> Path:
 
 def _subprocess_env() -> dict[str, str]:
     return {**os.environ, "PYTHONPATH": str(Path.cwd())}
+
+
+# --- Regression tests for the mini-ork audit findings (safety cluster) ---
+
+def _audit_episode(**kw) -> Episode:
+    base: dict = dict(
+        episode_id="e",
+        source="fixture",
+        source_path="/tmp/episode.jsonl",
+        user_goal="do a focused thing",
+        task_type="bug_fix",
+    )
+    base.update(kw)
+    return Episode(**base)
+
+
+def test_bug001_unverified_completed_is_not_a_positive_sft_example() -> None:
+    verified = _audit_episode(episode_id="v", outcome=Outcome(status="completed", tests_run=["pytest"], tests_passed=True))
+    unverified = _audit_episode(episode_id="u", outcome=Outcome(status="completed", tests_passed=None))
+    bad = _audit_episode(
+        episode_id="b",
+        outcome=Outcome(status="completed", tests_passed=True),
+        labels=Labels(failure_modes=["command_failed"]),
+    )
+    assert _should_export_for_sft(verified) is True
+    assert _should_export_for_sft(unverified) is False
+    assert _should_export_for_sft(bad) is False
+
+
+def test_bug002_private_path_episode_is_excluded_from_filtered(tmp_path: Path) -> None:
+    ep = _audit_episode(
+        episode_id="p",
+        cwd="/Users/alice/secret-project",
+        steps=[Step(index=0, actor="assistant", action_kind="edit", summary="edit /Users/alice/secret-project/app.py")],
+        outcome=Outcome(status="completed", tests_run=["pytest"], tests_passed=True),
+    )
+    path = tmp_path / "episodes.jsonl"
+    write_jsonl(path, [ep.to_dict()])
+    report = run_quality(path, tmp_path / "q")
+    assert "private_path" in report["warningCounts"]
+    filtered = read_jsonl(tmp_path / "q" / "filtered_episodes.jsonl")
+    assert all(row["episodeId"] != "p" for row in filtered)
+
+
+def test_bug003_onpolicy_excludes_failed_and_unsafe_episodes(tmp_path: Path) -> None:
+    good = _audit_episode(episode_id="g", user_goal="fix the bug", outcome=Outcome(status="completed", tests_run=["pytest"], tests_passed=True))
+    failed = _audit_episode(episode_id="f", user_goal="this broke everything", outcome=Outcome(status="failed"))
+    result = export_onpolicy([good, failed], tmp_path / "opd", student="s/m", teacher="t/m", dry_run=True)
+    ids = {row["provenance"]["episodeId"] for row in read_jsonl(Path(result["prompts"]))}
+    assert "g" in ids
+    assert "f" not in ids
+
+
+def test_bug005_reward_requires_verification_for_positive(tmp_path: Path) -> None:
+    eval_dir = tmp_path / "eval"
+    eval_dir.mkdir()
+    (eval_dir / "report.json").write_text(json.dumps({"cases": []}), encoding="utf-8")
+    unverified = _audit_episode(
+        episode_id="u",
+        outcome=Outcome(status="completed", tests_passed=None),
+        labels=Labels(should_imitate=True),
+    )
+    verified = _audit_episode(
+        episode_id="v",
+        outcome=Outcome(status="completed", tests_run=["pytest"], tests_passed=True),
+        labels=Labels(should_imitate=True),
+    )
+    report = export_reward([unverified, verified], eval_dir, tmp_path / "reward")
+    assert "v" in report["positiveEpisodeIds"]
+    assert "u" not in report["positiveEpisodeIds"]
