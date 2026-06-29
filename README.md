@@ -44,15 +44,6 @@ python -m traceotter.cli --json distill \
 pytest -q
 ```
 
-Optional shell checks used by the OSS-readiness verifier:
-
-```bash
-bash -n bin/mini-ork-epics bin/mini-ork-scheduler
-```
-
-Some isolated verifier worktrees also provide
-`tests/integration/test_autonomous_epic_pipeline.sh`; run it there when present.
-
 Inspect `/tmp/traceotter-fixture-demo/` to see `episodes.jsonl`, `skills.json`,
 the quality report, and LLaMA-Factory export files created from the synthetic
 fixture.
@@ -73,8 +64,8 @@ TraceOtter also has source-specific adapters:
 
 ```bash
 traceotter --json pipeline \
-  --codex /Users/admin/.codex/sessions \
-  --claude /Users/admin/.claude/projects \
+  --codex $HOME/.codex/sessions \
+  --claude $HOME/.claude/projects \
   --mini-ork ~/ps/mini-ork/.mini-ork/runs \
   --out .traceotter/local \
   --limit-files 500

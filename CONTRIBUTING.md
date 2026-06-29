@@ -29,12 +29,8 @@ python -m traceotter.cli --json distill \
   --out /tmp/traceotter-fixture-demo \
   --limit-files 20
 pytest -q
-bash -n bin/mini-ork-epics bin/mini-ork-scheduler
+python -m compileall traceotter
 ```
-
-The isolated mini-ork verifier may also run
-`bash tests/integration/test_autonomous_epic_pipeline.sh` when that generated
-integration script is present in its worktree.
 
 Do not add raw local traces, copied chat transcripts, customer data, private
 repository paths, tokens, API keys, or machine-specific home directories to
