@@ -15,6 +15,7 @@ from .exporters import export_llamafactory
 from .eval import run_eval
 from .mix import run_mix
 from .train import run_train
+from .targets import SUPPORTED_TARGETS, export_targets
 
 
 def main() -> int:
@@ -43,6 +44,11 @@ def main() -> int:
     p_export.add_argument("--skills", type=Path)
     p_export.add_argument("--out", required=True, type=Path)
     p_export.add_argument("--dataset-name", default="traceotter_sft")
+
+    p_targets = sub.add_parser("export-targets", help="Export route/tool/verification/recovery/review target datasets")
+    p_targets.add_argument("--episodes", required=True, type=Path)
+    p_targets.add_argument("--targets", default=",".join(SUPPORTED_TARGETS), help="Comma-separated target list")
+    p_targets.add_argument("--out", required=True, type=Path)
 
     p_quality = sub.add_parser("quality", help="Scan episodes.jsonl for unsafe or low-quality training examples")
     p_quality.add_argument("--episodes", required=True, type=Path)
@@ -110,6 +116,14 @@ def main() -> int:
                     )
                 )
         result = export_llamafactory(episodes, skills, args.out, args.dataset_name)
+        return _emit(args, {"ok": True, **result})
+    if args.cmd == "export-targets":
+        episodes = _episodes_from_jsonl(args.episodes)
+        targets = [target.strip() for target in args.targets.split(",") if target.strip()]
+        try:
+            result = export_targets(episodes, args.out, targets)
+        except ValueError as exc:
+            return _emit(args, {"ok": False, "error": str(exc)})
         return _emit(args, {"ok": True, **result})
     if args.cmd == "quality":
         result = run_quality(args.episodes, args.out, args.fail_on, args.adp_validate)

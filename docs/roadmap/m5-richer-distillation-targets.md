@@ -29,11 +29,9 @@ Two research-driven additions (see [RESEARCH-2026.md](RESEARCH-2026.md)):
 | --- | --- |
 | Route choice | Pick docs, review, direct edit, worktree, orchestration, or ask-for-context. |
 | Tool choice | Pick search/read/edit/test commands from context. |
-| Patch plan | Produce a concise implementation plan before editing. |
 | Verification plan | Select focused tests and smoke checks. |
 | Failure recovery | Respond to failed commands, missing files, and flaky tests. |
 | Review critique | Identify bugs, regressions, and missing tests. |
-| Stop/ask decision | Know when to stop and request human input. |
 
 ## Proposed CLI
 
@@ -56,6 +54,13 @@ traceotter --json export-targets \
   dataset_info.json
 ```
 
+Use a single target file when training or evaluating one narrow behavior, such
+as route selection or verification planning. Use the mixed export directory when
+the student should learn the broader coding-agent loop across route, tool,
+verification, recovery, and review decisions. Failed or non-imitable traces are
+reserved for recovery/negative examples and are not emitted into imitation target
+files.
+
 ## Acceptance Criteria
 
 - Exported target types are independently testable.
@@ -67,4 +72,3 @@ traceotter --json export-targets \
 
 - No autonomous patch execution.
 - No reward modeling in this milestone.
-

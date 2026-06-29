@@ -14,6 +14,8 @@ from traceotter.models import Episode, Labels, Outcome, Step
 from traceotter.mix import run_mix
 from traceotter.pipeline import run_pipeline
 from traceotter.quality import run_quality
+from traceotter.skills import consolidate_skills
+from traceotter.targets import export_targets
 
 
 def test_parse_codex_jsonl(tmp_path: Path) -> None:
@@ -230,6 +232,109 @@ def test_filtered_episodes_export_to_llamafactory(tmp_path: Path) -> None:
     assert payload["ok"] is True
     assert len(dataset) == 1
     assert "Fix safe bug" in dataset[0]["input"]
+
+
+def test_export_targets_writes_all_target_types_with_metadata(tmp_path: Path) -> None:
+    episodes = [
+        _target_episode("good", "Fix parser", tests_run=["pytest tests/test_parser.py"]),
+        _target_episode("failed", "Fix worker", status="failed", should_imitate=True, failure_modes=["test suite failed"]),
+        _target_episode("partial", "Investigate bug", status="partial", should_imitate=False),
+    ]
+
+    result = export_targets(episodes, tmp_path / "targets")
+
+    assert result["counts"] == {"route": 1, "tool": 1, "verification": 1, "recovery": 2, "review": 1}
+    dataset_info = json.loads(Path(result["dataset_info"]).read_text(encoding="utf-8"))
+    assert dataset_info["totalExamples"] == 6
+    assert dataset_info["files"]["route"] == "route_sft.json"
+    for target in ["route", "tool", "verification", "recovery", "review"]:
+        rows = json.loads((tmp_path / "targets" / f"{target}_sft.json").read_text(encoding="utf-8"))
+        assert rows
+        assert rows[0]["target"] == target
+        assert rows[0]["provenance"]["episodeId"]
+        assert "processScore" in rows[0]["qualityLabels"]
+
+
+def test_failed_traces_are_recovery_only_targets(tmp_path: Path) -> None:
+    failed = _target_episode("failed", "Fix worker", status="failed", should_imitate=True, failure_modes=["command failed"])
+
+    result = export_targets([failed], tmp_path / "targets")
+
+    assert result["counts"] == {"route": 0, "tool": 0, "verification": 0, "recovery": 1, "review": 0}
+    recovery = json.loads((tmp_path / "targets" / "recovery_sft.json").read_text(encoding="utf-8"))
+    assert recovery[0]["expectedLabel"] == "negative"
+    assert recovery[0]["qualityLabels"]["exampleKind"] == "recovery_negative"
+    assert "command failed" in recovery[0]["expectedOutput"]
+
+
+def test_export_targets_cli_writes_requested_targets_and_rejects_unknown(tmp_path: Path) -> None:
+    episodes_path = tmp_path / "episodes.jsonl"
+    write_jsonl(episodes_path, [_target_episode("good", "Fix CLI", tests_run=["pytest tests/test_cli.py"]).to_dict()])
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "traceotter.cli",
+            "--json",
+            "export-targets",
+            "--episodes",
+            str(episodes_path),
+            "--targets",
+            "route,recovery",
+            "--out",
+            str(tmp_path / "targets"),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    payload = json.loads(completed.stdout)
+    assert payload["ok"] is True
+    assert payload["counts"] == {"route": 1, "recovery": 0}
+    assert Path(payload["files"]["route"]).name == "route_sft.json"
+    assert not (tmp_path / "targets" / "tool_sft.json").exists()
+
+    rejected = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "traceotter.cli",
+            "--json",
+            "export-targets",
+            "--episodes",
+            str(episodes_path),
+            "--targets",
+            "route,patch",
+            "--out",
+            str(tmp_path / "bad-targets"),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    rejected_payload = json.loads(rejected.stdout)
+    assert rejected.returncode == 1
+    assert rejected_payload["ok"] is False
+    assert "Unknown target(s): patch" in rejected_payload["error"]
+
+
+def test_consolidate_skills_scores_confidence_from_quality_evidence() -> None:
+    episodes = [
+        _target_episode("a", "Use focused verification", tests_run=["pytest tests/test_a.py"], process_score=0.9),
+        _target_episode("b", "Use focused verification", tests_run=["pytest tests/test_b.py"], process_score=0.8),
+        _target_episode("c", "Use focused verification", tests_run=["pytest tests/test_c.py"], process_score=0.85),
+    ]
+    for episode in episodes:
+        episode.labels.useful_skill_candidates = ["focused verification"]
+
+    skills = consolidate_skills(episodes, min_support=2)
+
+    assert len(skills) == 1
+    assert skills[0].status == "stable"
+    assert skills[0].confidence >= 0.75
+    assert skills[0].source_episode_ids == ["a", "b", "c"]
+    assert any("support=3" in item and "tested=3" in item for item in skills[0].verification)
 
 
 def test_mix_local_only_weights_export_and_preserves_unique_episode_file(tmp_path: Path) -> None:
@@ -583,6 +688,40 @@ def _eval_episode(episode_id: str, goal: str, tests_run: list[str], process_scor
         ],
         outcome=Outcome(status="completed", tests_run=tests_run, tests_passed=True),
         labels=Labels(should_imitate=True, process_score=process_score),
+    )
+
+
+def _target_episode(
+    episode_id: str,
+    goal: str,
+    *,
+    status: str = "completed",
+    should_imitate: bool = True,
+    tests_run: list[str] | None = None,
+    failure_modes: list[str] | None = None,
+    process_score: float = 0.8,
+) -> Episode:
+    return Episode(
+        episode_id=episode_id,
+        source="fixture",
+        source_path="fixture.jsonl",
+        cwd="/repo",
+        repo="repo",
+        user_goal=goal,
+        task_type="bug_fix",
+        scope="single_file",
+        steps=[
+            Step(index=0, actor="assistant", action_kind="plan", summary="Plan the fix"),
+            Step(index=1, actor="assistant", action_kind="edit", summary="Patch parser", command="python -m pytest tests/test_parser.py"),
+            Step(index=2, actor="assistant", action_kind="test", summary="Run focused tests", command="pytest tests/test_parser.py"),
+        ],
+        outcome=Outcome(status=status, tests_run=tests_run or [], tests_passed=True if tests_run else None),
+        labels=Labels(
+            should_imitate=should_imitate,
+            failure_modes=failure_modes or [],
+            process_score=process_score,
+            cost_efficiency_score=0.7,
+        ),
     )
 
 
