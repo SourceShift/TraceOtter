@@ -27,3 +27,7 @@ local-docs/
 .env.*
 !.env.example
 .DS_Store
+
+# mini-ork orchestration state (not part of the OSS project)
+.mini-ork/
+kickoffs/
