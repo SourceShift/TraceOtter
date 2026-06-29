@@ -31,3 +31,13 @@ local-docs/
 # mini-ork orchestration state (not part of the OSS project)
 .mini-ork/
 kickoffs/
+
+.mini-ork/state.db
+
+.mini-ork/runs/
+
+.mini-ork/INBOX/
+
+.mini-ork/secrets/
+
+.mini-ork/locks/
