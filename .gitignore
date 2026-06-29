@@ -13,3 +13,17 @@ outputs/
 saves/
 wandb/
 trackio/
+local-docs/
+
+# Local agent / editor state (keep private; not part of the OSS project)
+.claude/
+.codex/
+.cursor/
+.idea/
+.vscode/
+
+# Secrets and OS cruft (.env.example is committed; real .env is not)
+.env
+.env.*
+!.env.example
+.DS_Store

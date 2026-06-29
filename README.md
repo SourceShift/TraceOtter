@@ -11,7 +11,8 @@ Codex JSONL + Claude JSONL + mini-ork runs
   -> procedural skill consolidation
   -> LLaMA-Factory SFT dataset/config
   -> evaluator/reward model
-  -> later Agent-R1/verl RL
+  -> on-policy distillation (dense reward, on-policy)
+  -> later agentic RL (GRPO via verl)
 ```
 
 ## Install
@@ -84,18 +85,25 @@ TraceOtter uses the LLaMA-Factory `qwen3_nothink` template by default. See
 
 ## Design References
 
-- Agent Data Protocol is the normalization reference.
-- MemP is the procedural-memory and self-consolidation reference.
-- Open-SWE-Traces and SWE-Zero are planned public bootstrap data sources.
-- LLaMA-Factory is the first trainer.
-- Agent-R1/verl is deliberately deferred until a stable evaluator/reward model exists.
+- Agent Data Protocol (ADP) is the normalization reference and a now-released
+  schema + dataset (~1.3M trajectories).
+- MemP and the trace-derived-skills line (CODESKILL, CodeMem) inform
+  procedural-memory consolidation.
+- ADP and Open-SWE-Traces (~207K trajectories) are the public bootstrap sources.
+- LLaMA-Factory is the first trainer (SFT/DPO).
+- On-policy distillation (via TRL) is the dense-reward bridge between SFT and RL.
+- Agentic RL (GRPO via verl) is deliberately deferred until a stable
+  evaluator/reward model exists.
+
+See [docs/roadmap/RESEARCH-2026.md](docs/roadmap/RESEARCH-2026.md) for the
+research grounding behind these choices.
 
 ## Roadmap
 
 TraceOtter's next work is tracked under [docs/roadmap](docs/roadmap/README.md).
 The priority order is evaluator, dataset quality gates, training automation,
-public-data mixing, richer distillation targets, reward/RL prep, then OSS
-readiness.
+public-data mixing, richer/teacher-graded targets, on-policy distillation, then
+reward modeling and agentic RL, then OSS readiness.
 
 ## Verify
 

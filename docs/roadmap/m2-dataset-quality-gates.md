@@ -38,6 +38,11 @@ traceotter --json quality \
 - Overlong examples that exceed training cutoff.
 - Source distribution imbalance.
 - Private absolute paths in generated SFT examples.
+- **Agent Data Protocol (ADP) schema conformance.** ADP is now a released
+  standard with a ~1.3M-trajectory public dataset (arXiv:2510.24702). Validating
+  TraceOtter episodes against the ADP schema makes local traces mixable with ADP
+  and Open-SWE-Traces (M4) and makes TraceOtter output portable to other
+  trainers. See [RESEARCH-2026.md](RESEARCH-2026.md).
 
 ## Output Files
 
@@ -54,8 +59,9 @@ traceotter --json quality \
 - The quality report includes counts by source, task type, status, and warning
   type.
 - A filtered episode file can be passed to `export-llamafactory`.
-- Tests include fixtures for secrets, duplicates, failed traces, and overlong
-  examples.
+- An `--adp-validate` flag reports schema conformance and can fail on violations.
+- Tests include fixtures for secrets, duplicates, failed traces, overlong
+  examples, and an ADP-schema violation.
 - The default pipeline prints quality warning counts in `report.json`.
 
 ## Non-Goals

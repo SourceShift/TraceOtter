@@ -1,4 +1,4 @@
-# M7: OSS Readiness
+# M8: OSS Readiness
 
 ## Goal
 

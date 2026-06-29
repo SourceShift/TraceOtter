@@ -10,7 +10,8 @@ Codex JSONL + Claude JSONL + mini-ork runs
   -> ADP-inspired normalized episodes
   -> MemP-style procedural skill consolidation
   -> LLaMA-Factory SFT dataset/config
-  -> later reward model + Agent-R1/verl RL
+  -> on-policy distillation (student samples, teacher grades)
+  -> later reward model + agentic RL (GRPO via verl)
 ```
 
 ## Why It Exists
@@ -24,11 +25,19 @@ No existing open-source project currently does the whole job automatically:
 
 TraceOtter is the missing glue. It uses:
 
-- **Agent Data Protocol** as the normalization reference;
-- **MemP** as the procedural-memory consolidation reference;
-- **Open-SWE-Traces** and **SWE-Zero** as public bootstrap data sources for later training mixes;
+- **Agent Data Protocol (ADP)** as the normalization reference and conformance
+  target (now a released schema + ~1.3M-trajectory dataset);
+- **MemP** and the trace-derived-skills line (CODESKILL, CodeMem) as the
+  procedural-memory consolidation references;
+- **ADP** and **Open-SWE-Traces** (~207K trajectories) as public bootstrap data
+  sources for later training mixes;
 - **LLaMA-Factory** as the first SFT/QLoRA training target;
-- **Agent-R1/verl** only after the evaluator/reward model is stable.
+- **On-policy distillation** (via TRL) as the dense-reward, on-policy bridge
+  between SFT and RL;
+- **Agentic RL** (GRPO via verl) only after the evaluator/reward model is stable.
+
+The research grounding for these choices is in
+[../docs/roadmap/RESEARCH-2026.md](roadmap/RESEARCH-2026.md).
 
 ## CLI
 
@@ -138,14 +147,15 @@ See `docs/MODELS.md` for the full model-selection rule.
 ## Public Bootstrap Data
 
 TraceOtter's first local implementation does not download public datasets
-automatically. The intended next dataset mixer should combine:
+automatically. The intended next dataset mixer (roadmap M4) should combine:
 
 - local `episodes.jsonl`;
-- NVIDIA Open-SWE-Traces;
-- NVIDIA SWE-Zero OpenHands trajectories.
+- the Agent Data Protocol (ADP) dataset (~1.3M unified trajectories);
+- Open-SWE-Traces (~207K agentic trajectories, nine languages).
 
 The local data should receive higher sampling weight for researcher-specific
 behavior, while public SWE data should improve general coding-agent priors.
+Conform episodes to the ADP schema (roadmap M2) so the mix is portable.
 
 ## Safety
 

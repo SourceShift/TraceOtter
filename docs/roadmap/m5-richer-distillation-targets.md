@@ -1,15 +1,27 @@
-# M5: Richer Distillation Targets
+# M5: Richer & Teacher-Graded Targets
 
 ## Goal
 
 Move beyond route/procedure/verification SFT examples into richer coding-agent
-skills.
+skills, and start producing the labels that on-policy distillation (M6) and
+reward modeling (M7) consume.
 
 ## Why It Matters
 
 The first TraceOtter dataset teaches flow-level behavior. To get closer to a
 useful coding assistant, the model needs more detailed supervision for tool
 selection, failure recovery, patch planning, and review behavior.
+
+Two research-driven additions (see [RESEARCH-2026.md](RESEARCH-2026.md)):
+
+- **Skill consolidation should stop being keyword heuristics.** Current
+  `consolidate_skills` matches on `worktree` / `verification` / `dirty-tree`. The
+  trace-derived-skills literature (Memp arXiv:2508.06433, CODESKILL
+  arXiv:2605.25430, CodeMem arXiv:2512.20278) shows skills should be
+  LLM-extracted, ideally executable, and carry confidence + update/decay rules.
+- **Targets should be teacher-gradable.** Each target type should be expressible
+  as a prompt the student answers and a teacher can score per token, so M5 output
+  feeds M6 directly instead of being SFT-only.
 
 ## Target Types
 

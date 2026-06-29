@@ -40,16 +40,45 @@ agentic-coding target, but its total parameter footprint makes iteration slower.
 For TraceOtter, it should be the second-stage model, not the first bootstrap
 model.
 
+## Teacher Models (for distillation)
+
+On-policy distillation (roadmap M6) and richer teacher-graded targets (M5) need a
+*teacher* — a stronger model that grades the student's tokens. The teacher only
+needs to expose token log-probabilities (`compute_logprobs`); it is never
+shipped. Reasonable open teachers as of mid-2026:
+
+```text
+Qwen/Qwen3-Coder-480B-A35B-Instruct   # strong open coding teacher
+GLM-5.2 / DeepSeek V4 / Kimi K2.6      # alternative strong open teachers
+```
+
+The frontier model that produced the original Codex/Claude trajectories is also a
+valid teacher — those logs are already teacher rollouts.
+
+## Trainer Per Stage
+
+Match the tool to the training stage. Do not assume one trainer covers all of
+them (see `docs/roadmap/RESEARCH-2026.md`):
+
+| Stage | Tool | Notes |
+| --- | --- | --- |
+| SFT / DPO / KTO / reward modeling | LLaMA-Factory | TraceOtter's first target; Qwen3 templates supported. |
+| On-policy distillation (M6) | TRL distillation trainer / Tinker cookbook | Reverse-KL per-token; not a first-class LLaMA-Factory feature. |
+| Agentic RL — GRPO/DAPO (M7) | verl | Production RL; replaces the older Agent-R1 framing. |
+
 ## Watchlist
 
 ```text
-Qwen3.6-35B-A3B
+Qwen/Qwen3-Coder-Next   # Apache-2.0, built for coding agents + local dev
 ```
 
-This is a promising future target, but it should not be the default until the
-training stack explicitly supports it and a small TraceOtter smoke fine-tune is
-verified. Newer is not automatically better for this project; unsupported
-templates and inference backends can waste days.
+`Qwen3-Coder-Next` (released early 2026) is the leading candidate to become the
+next default student: permissive license, coding-agent focus, and small enough
+for local iteration. Promote it only after the selection rule below passes.
+
+Newer is not automatically better for this project; unsupported templates and
+inference backends can waste days. Validate template support and a smoke
+fine-tune before changing the default.
 
 ## Why Not Qwen2.5-Coder Anymore
 

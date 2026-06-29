@@ -51,6 +51,7 @@ Install LLaMA-Factory separately, then run:
 llamafactory-cli train .traceotter/local/llamafactory/llamafactory_sft.yaml
 ```
 
-Do not add Agent-R1/verl until the replay evaluator and reward model can reject
-bad patches, unsafe shell actions, and unverified completions.
+Do not add agentic RL (GRPO via verl) until the replay evaluator and reward model
+can reject bad patches, unsafe shell actions, and unverified completions.
+On-policy distillation (roadmap M6) is the cheaper step to reach for first.
 

@@ -7,8 +7,14 @@ without losing provenance or local weighting.
 
 ## Public Sources
 
-- Open-SWE-Traces.
-- SWE-Zero / OpenHands trajectories.
+These are no longer aspirational — they are released corpora as of mid-2026
+(see [RESEARCH-2026.md](RESEARCH-2026.md)):
+
+- **Agent Data Protocol (ADP)** dataset — ~1.3M unified agent trajectories
+  (arXiv:2510.24702). Also the schema TraceOtter conforms to in M2.
+- **Open-SWE-Traces** — ~207K agentic trajectories across nine languages
+  (arXiv:2606.16038).
+- **SWE-Gym** and successors / OpenHands trajectories.
 
 ## Why It Matters
 
@@ -21,15 +27,15 @@ signal for user preferences and workflow style.
 ```bash
 traceotter --json mix \
   --local .traceotter/local/episodes.jsonl \
+  --adp /data/adp \
   --open-swe /data/open-swe-traces \
-  --swe-zero /data/swe-zero \
   --local-weight 3.0 \
   --out .traceotter/mixed
 ```
 
 ## Scope
 
-- Add public dataset adapters.
+- Add public dataset adapters, with ADP as the primary interchange format.
 - Normalize public data into the same episode schema.
 - Preserve source provenance.
 - Support sampling weights.

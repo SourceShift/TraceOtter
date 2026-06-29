@@ -85,8 +85,8 @@ Before using the model as a coding-agent replacement, build held-out evals for:
 - ability to say that more context is needed;
 - refusal to imitate failed traces.
 
-Only after those gates are stable should TraceOtter add reward modeling and
-Agent-R1/verl.
+Only after those gates are stable should TraceOtter add on-policy distillation
+(the dense-reward bridge), then reward modeling and agentic RL (GRPO via verl).
 
 ## 5. Repeat Weekly
 
