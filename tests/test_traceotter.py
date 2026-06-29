@@ -123,7 +123,7 @@ def test_quality_reports_and_filters_unsafe_episodes(tmp_path: Path) -> None:
         _quality_episode("duplicate_a", "Refactor parser", tests_run=["pytest tests/test_parser.py"]),
         _quality_episode("duplicate_b", "Refactor parser", tests_run=["pytest tests/test_parser.py"]),
         _quality_episode("failed_imitable", "Fix failing worker", status="failed", should_imitate=True, tests_run=["pytest tests/test_worker.py"]),
-        _quality_episode("overlong", "Summarize huge trace", summary="x" * 33_000, tests_run=["pytest tests/test_huge.py"]),
+        _quality_episode("overlong", "Summarize huge trace " + "x" * 33_000, tests_run=["pytest tests/test_huge.py"]),
     ]
     path = tmp_path / "episodes.jsonl"
     write_jsonl(path, (episode.to_dict() for episode in episodes))
@@ -1080,7 +1080,9 @@ def test_bug001_unverified_completed_is_not_a_positive_sft_example() -> None:
     assert _should_export_for_sft(bad) is False
 
 
-def test_bug002_private_path_episode_is_excluded_from_filtered(tmp_path: Path) -> None:
+def test_bug002_private_paths_are_redacted_not_dropped(tmp_path: Path) -> None:
+    # Every local episode has an absolute cwd/sourcePath, so private paths must be
+    # REDACTED (keeping the episode), never cause whole-episode exclusion.
     ep = _audit_episode(
         episode_id="p",
         cwd="/Users/alice/secret-project",
@@ -1092,7 +1094,10 @@ def test_bug002_private_path_episode_is_excluded_from_filtered(tmp_path: Path) -
     report = run_quality(path, tmp_path / "q")
     assert "private_path" in report["warningCounts"]
     filtered = read_jsonl(tmp_path / "q" / "filtered_episodes.jsonl")
-    assert all(row["episodeId"] != "p" for row in filtered)
+    assert [row["episodeId"] for row in filtered] == ["p"]  # kept, not dropped
+    blob = json.dumps(filtered)
+    assert "/Users/alice" not in blob  # path redacted
+    assert "<path>" in blob
 
 
 def test_bug003_onpolicy_excludes_failed_and_unsafe_episodes(tmp_path: Path) -> None:

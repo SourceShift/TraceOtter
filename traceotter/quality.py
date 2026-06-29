@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -26,8 +25,9 @@ EXCLUDED_TYPES = {
     "failed_trace",
     "overlong",
     "adp_schema",
-    "private_path",
 }
+# private_path is NOT excluding: every local episode has an absolute cwd/source
+# path, so excluding on it empties the dataset. We redact instead (see below).
 OVERLONG_CHARS = 32_000
 
 
@@ -69,7 +69,7 @@ def run_quality(episodes_path: Path, out_dir: Path, fail_on: str = "", adp_valid
 
     warning_counts = Counter(record["type"] for record in warning_records)
     filtered_rows = [
-        episode
+        _redact_private_paths(episode)
         for index, episode in enumerate(rows)
         if not (warning_types_by_episode.get(str(episode.get("episodeId") or f"row-{index}"), set()) & EXCLUDED_TYPES)
     ]
@@ -120,7 +120,7 @@ def _episode_warnings(episode: dict[str, Any], adp_validate: bool) -> list[tuple
     if _episode_size(episode) > OVERLONG_CHARS:
         warnings.append(("overlong", "Episode exceeds the training cutoff budget.", True))
     if _has_private_path(episode):
-        warnings.append(("private_path", "Episode contains private absolute paths.", True))
+        warnings.append(("private_path", "Episode contains private absolute paths (redacted in filtered output).", False))
     if adp_validate:
         for message in _adp_schema_violations(episode):
             warnings.append(("adp_schema", message, True))
@@ -213,9 +213,26 @@ def _has_verification(episode: dict[str, Any]) -> bool:
 
 
 def _episode_size(episode: dict[str, Any]) -> int:
-    # Measure the full serialized payload, not just goal + step summaries, so
-    # large commands, file lists, artifacts, or outcome text are counted too.
-    return len(json.dumps(episode, default=str, ensure_ascii=False))
+    # Measure the rendered SFT example the exporter actually emits (goal +
+    # truncated step summaries for the first 20 steps + recorded tests), not the
+    # full raw episode JSON, which the exporter never sends to training.
+    size = len(str(episode.get("userGoal", "")))
+    for step in episode.get("steps", [])[:20]:
+        size += len(str(step.get("summary", ""))[:240])
+    outcome = episode.get("outcome", {})
+    if isinstance(outcome, dict):
+        size += sum(len(str(cmd)) for cmd in outcome.get("testsRun", []))
+    return size
+
+
+def _redact_private_paths(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _redact_private_paths(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_redact_private_paths(item) for item in value]
+    if isinstance(value, str):
+        return PRIVATE_PATH_RE.sub("<path>", value)
+    return value
 
 
 def _adp_schema_violations(episode: dict[str, Any]) -> list[str]:
