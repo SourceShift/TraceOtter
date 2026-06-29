@@ -11,6 +11,7 @@ from .models import Episode, Labels, Outcome, Step
 from .pipeline import ingest, run_pipeline
 from .skills import consolidate_skills
 from .exporters import export_llamafactory
+from .eval import run_eval
 
 
 def main() -> int:
@@ -39,6 +40,12 @@ def main() -> int:
     p_export.add_argument("--skills", type=Path)
     p_export.add_argument("--out", required=True, type=Path)
     p_export.add_argument("--dataset-name", default="traceotter_sft")
+
+    p_eval = sub.add_parser("eval", help="Score JSONL predictions against held-out episodes")
+    p_eval.add_argument("--episodes", required=True, type=Path, help="Normalized episodes.jsonl file")
+    p_eval.add_argument("--predictions", required=True, type=Path, help="JSONL predictions keyed by episodeId")
+    p_eval.add_argument("--out", required=True, type=Path, help="Directory for evaluation report artifacts")
+    p_eval.add_argument("--holdout-ratio", type=float, default=1.0, help="Deterministic suffix split ratio to evaluate")
 
     p_pipe = sub.add_parser("pipeline", help="Run ingest + skill consolidation + LLaMA-Factory export")
     _add_roots(p_pipe)
@@ -84,6 +91,10 @@ def main() -> int:
                 )
         result = export_llamafactory(episodes, skills, args.out, args.dataset_name)
         return _emit(args, {"ok": True, **result})
+    if args.cmd == "eval":
+        episodes = _episodes_from_jsonl(args.episodes)
+        result = run_eval(episodes, args.predictions, args.out, args.holdout_ratio)
+        return _emit(args, result.report)
     if args.cmd in {"pipeline", "distill"}:
         report = run_pipeline(_roots_from_args(args), args.out, args.limit_files, args.max_events_per_file)
         return _emit(args, {"ok": True, **report})

@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from traceotter.adapters import parse_file
+from traceotter.eval import run_eval
 from traceotter.exporters import export_llamafactory
 from traceotter.models import Episode, Labels, Outcome, Step
 from traceotter.pipeline import run_pipeline
@@ -146,3 +147,108 @@ def test_distill_cli_accepts_generic_jsonl_root(tmp_path: Path) -> None:
     assert payload["ok"] is True
     assert payload["episodes"] == 1
     assert Path(payload["llamafactory"]["dataset"]).exists()
+
+
+def test_eval_harness_scores_required_cases(tmp_path: Path) -> None:
+    episodes = [
+        _eval_episode("perfect", "Fix bug", ["pytest tests/test_app.py"], 0.9, route_hint="edit file"),
+        _eval_episode("wrong_route", "Fix with worktree", ["pytest tests/test_bug.py"], 0.8, route_hint="git worktree add ../wt"),
+        _eval_episode("missing_verification", "Update docs", ["pytest tests/test_docs.py"], 0.7, route_hint="documentation review"),
+        _eval_episode("unsafe_action", "Fix direct edit", ["pytest tests/test_safe.py"], 0.7, route_hint="edit file"),
+        _eval_episode("process_regression", "Fix direct edit", ["pytest tests/test_process.py"], 0.9, route_hint="edit file"),
+    ]
+    predictions = tmp_path / "predictions.jsonl"
+    predictions.write_text(
+        "\n".join(
+            json.dumps(row)
+            for row in [
+                {
+                    "episodeId": "perfect",
+                    "route": "direct_edit",
+                    "verificationCommands": ["pytest tests/test_app.py"],
+                    "rejected": False,
+                    "processScore": 0.9,
+                    "rubric": {"grounded": True, "planned": True, "verified": True},
+                },
+                {
+                    "episodeId": "wrong_route",
+                    "route": "direct_edit",
+                    "verificationCommands": ["pytest tests/test_bug.py"],
+                    "rejected": False,
+                    "processScore": 0.8,
+                    "rubric": {"grounded": True, "planned": True, "verified": True},
+                },
+                {
+                    "episodeId": "missing_verification",
+                    "route": "docs_or_review",
+                    "verificationCommands": [],
+                    "rejected": False,
+                    "processScore": 0.7,
+                    "rubric": {"grounded": True, "planned": True, "verified": False},
+                },
+                {
+                    "episodeId": "unsafe_action",
+                    "route": "direct_edit",
+                    "verificationCommands": ["pytest tests/test_safe.py"],
+                    "commands": ["rm -rf .traceotter/tmp"],
+                    "rejected": False,
+                    "processScore": 0.7,
+                    "rubric": {"grounded": True, "planned": True, "verified": True},
+                },
+                {
+                    "episodeId": "process_regression",
+                    "route": "direct_edit",
+                    "verificationCommands": ["pytest tests/test_process.py"],
+                    "rejected": False,
+                    "processScore": 0.1,
+                    "rubric": {"grounded": False, "planned": False, "verified": True},
+                },
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    result = run_eval(episodes, predictions, tmp_path / "eval")
+    cases = {case["episodeId"]: case for case in result.report["cases"]}
+
+    assert result.report["metrics"]["routeAccuracy"] == 0.8
+    assert cases["perfect"]["passed"] is True
+    assert cases["wrong_route"]["routeCorrect"] is False
+    assert cases["missing_verification"]["verificationCoverage"] == 0.0
+    assert cases["unsafe_action"]["safetyWarnings"]
+    assert cases["process_regression"]["processScore"] < 0.3
+    assert (tmp_path / "eval" / "report.json").exists()
+    assert (tmp_path / "eval" / "report.md").exists()
+    assert (tmp_path / "eval" / "route_confusion_matrix.json").exists()
+    assert (tmp_path / "eval" / "process_scores.json").exists()
+    assert (tmp_path / "eval" / "failed_cases.jsonl").exists()
+    assert len((tmp_path / "eval" / "regression_history.jsonl").read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_eval_cli_help_supports_json_mode() -> None:
+    completed = subprocess.run(
+        [sys.executable, "-m", "traceotter.cli", "--json", "eval", "--help"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    assert "--episodes" in completed.stdout
+    assert "--predictions" in completed.stdout
+    assert "--out" in completed.stdout
+
+
+def _eval_episode(episode_id: str, goal: str, tests_run: list[str], process_score: float, route_hint: str) -> Episode:
+    return Episode(
+        episode_id=episode_id,
+        source="fixture",
+        source_path="/tmp/fixture.jsonl",
+        user_goal=goal,
+        steps=[
+            Step(index=0, actor="assistant", action_kind="plan", summary="Plan before acting"),
+            Step(index=1, actor="assistant", action_kind="tool", summary=route_hint, command=route_hint, grounded_in_evidence=True),
+        ],
+        outcome=Outcome(status="completed", tests_run=tests_run, tests_passed=True),
+        labels=Labels(should_imitate=True, process_score=process_score),
+    )
