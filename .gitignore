@@ -54,3 +54,16 @@ kickoffs/
 /schemas/
 /scripts/
 /mcp/
+
+# engine symlinks are symlinks (not dirs) — match without trailing slash
+/bin
+/lib
+/recipes
+/config
+/db
+/prompts
+/gates
+/hooks
+/schemas
+/scripts
+/mcp
