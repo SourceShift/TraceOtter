@@ -17,6 +17,7 @@ from traceotter.exporters import (
     export_llamafactory,
 )
 from traceotter.io import read_jsonl, write_jsonl
+from traceotter.llm import polish_target
 from traceotter.models import Episode, Labels, Outcome, Step
 from traceotter.mix import run_mix
 from traceotter.onpolicy import export_onpolicy
@@ -1623,3 +1624,171 @@ def test_bug005_reward_requires_verification_for_positive(tmp_path: Path) -> Non
     report = export_reward([unverified, verified], eval_dir, tmp_path / "reward")
     assert "v" in report["positiveEpisodeIds"]
     assert "u" not in report["positiveEpisodeIds"]
+
+
+# --- LLM teacher / judge layer (opt-in, offline by default) ---
+
+def _polished_text() -> str:
+    return (
+        "polished: route: direct_edit\n"
+        "procedure:\n- plan: ok\n"
+        "verification:\n- pytest tests/test_parser.py"
+    )
+
+
+def test_polish_target_is_noop_when_teacher_absent(monkeypatch) -> None:
+    monkeypatch.delenv("TRACEOTTER_LLM_CMD", raising=False)
+    episode = _target_episode(
+        "llm_noop", "Fix parser", tests_run=["pytest tests/test_parser.py"]
+    )
+    result = polish_target(episode, "route: direct_edit", teacher_cmd=None)
+    assert result.output == "route: direct_edit"
+    assert result.cached is False
+    assert result.reason == "no_teacher"
+
+
+def test_polish_target_runs_and_caches_with_fake_runner(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("TRACEOTTER_LLM_CMD", raising=False)
+    episode = _target_episode(
+        "llm_cache", "Fix parser", tests_run=["pytest tests/test_parser.py"]
+    )
+    calls: list[tuple[str, str]] = []
+
+    def fake(cmd: str, prompt: str) -> str:
+        calls.append((cmd, prompt))
+        return _polished_text()
+
+    first = polish_target(
+        episode, "route: direct_edit", teacher_cmd="fake", cache_dir=tmp_path, runner=fake
+    )
+    second = polish_target(
+        episode, "route: direct_edit", teacher_cmd="fake", cache_dir=tmp_path, runner=fake
+    )
+
+    assert first.cached is False
+    assert first.output == _polished_text()
+    assert second.cached is True
+    assert second.output == first.output
+    assert len(calls) == 1
+
+
+def test_polish_target_rejects_ungrounded_command(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("TRACEOTTER_LLM_CMD", raising=False)
+    episode = _target_episode(
+        "llm_ung", "Fix parser", tests_run=["pytest tests/test_parser.py"]
+    )
+
+    def fake(cmd: str, prompt: str) -> str:
+        return (
+            "polished: route: direct_edit\n"
+            "procedure:\n- test: pytest secret_evil.py\n"
+            "verification:\n- pytest tests/test_parser.py"
+        )
+
+    result = polish_target(
+        episode, "route: direct_edit", teacher_cmd="fake", cache_dir=tmp_path, runner=fake
+    )
+    assert result.output == "route: direct_edit"
+    assert result.reason == "ungrounded"
+
+
+def test_polish_target_rejects_dropped_verification(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("TRACEOTTER_LLM_CMD", raising=False)
+    episode = _target_episode(
+        "llm_verif", "Fix parser", tests_run=["pytest tests/test_parser.py"]
+    )
+
+    def fake(cmd: str, prompt: str) -> str:
+        return "polished: route: direct_edit\nprocedure:\n- plan: ok\nverification:\n- none"
+
+    result = polish_target(
+        episode, "route: direct_edit", teacher_cmd="fake", cache_dir=tmp_path, runner=fake
+    )
+    assert result.output == "route: direct_edit"
+    assert result.reason == "verification_override"
+
+
+def test_export_llamafactory_routes_through_polish_when_teacher_set(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.delenv("TRACEOTTER_LLM_CMD", raising=False)
+    from traceotter import llm
+
+    monkeypatch.setattr(llm, "DEFAULT_CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(llm, "_run", lambda cmd, prompt: _polished_text())
+    episode = _target_episode(
+        "llm_lf_one", "Fix parser", tests_run=["pytest tests/test_parser.py"]
+    )
+    result = export_llamafactory([episode], [], tmp_path, teacher_cmd="fake")
+    dataset = json.loads(Path(result["dataset"]).read_text(encoding="utf-8"))
+    assert dataset[0]["output"].startswith("polished")
+
+
+def test_export_targets_routes_through_polish_when_teacher_set(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.delenv("TRACEOTTER_LLM_CMD", raising=False)
+    from traceotter import llm
+
+    monkeypatch.setattr(llm, "DEFAULT_CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(llm, "_run", lambda cmd, prompt: _polished_text())
+    episode = _target_episode(
+        "llm_t_one", "Fix parser", tests_run=["pytest tests/test_parser.py"]
+    )
+    result = export_targets([episode], tmp_path / "targets", ["route"], teacher_cmd="fake")
+    rows = json.loads(Path(result["files"]["route"]).read_text(encoding="utf-8"))
+    assert rows[0]["expectedOutput"].startswith("polished")
+    assert rows[0]["expectedLabel"] == "direct_edit"
+    assert rows[0]["provenance"]["episodeId"] == "llm_t_one"
+
+
+def test_export_llamafactory_unchanged_when_teacher_absent(tmp_path) -> None:
+    episode = _target_episode(
+        "llm_lf_off", "Fix parser", tests_run=["pytest tests/test_parser.py"]
+    )
+    result = export_llamafactory([episode], [], tmp_path)
+    dataset = json.loads(Path(result["dataset"]).read_text(encoding="utf-8"))
+    assert "polished" not in dataset[0]["output"]
+
+
+def test_export_targets_unchanged_when_teacher_absent(tmp_path) -> None:
+    episode = _target_episode(
+        "llm_t_off", "Fix parser", tests_run=["pytest tests/test_parser.py"]
+    )
+    result = export_targets([episode], tmp_path / "targets", ["route"])
+    rows = json.loads(Path(result["files"]["route"]).read_text(encoding="utf-8"))
+    assert "polished" not in rows[0]["expectedOutput"]
+
+
+def test_export_llamafactory_cli_help_lists_teacher_flag() -> None:
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "traceotter.cli",
+            "--json",
+            "export-llamafactory",
+            "--help",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "--teacher" in completed.stdout
+
+
+def test_export_targets_cli_help_lists_teacher_flag() -> None:
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "traceotter.cli",
+            "--json",
+            "export-targets",
+            "--help",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "--teacher" in completed.stdout

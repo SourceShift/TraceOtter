@@ -7,6 +7,7 @@ from pathlib import Path
 from .adapters import _has_redundant_loop, _verification_commands
 from .eval import _expected_route
 from .io import write_json
+from .llm import polish_target
 from .models import Episode, Skill, Step
 
 
@@ -16,7 +17,13 @@ _MAX_PROCEDURE_STEPS = 8
 _CONSECUTIVE_DUPLICATE_WINDOW = 2
 
 
-def export_llamafactory(episodes: list[Episode], skills: list[Skill], out_dir: Path, dataset_name: str = "traceotter_sft") -> dict[str, str]:
+def export_llamafactory(
+    episodes: list[Episode],
+    skills: list[Skill],
+    out_dir: Path,
+    dataset_name: str = "traceotter_sft",
+    teacher_cmd: str | None = None,
+) -> dict[str, str]:
     out_dir.mkdir(parents=True, exist_ok=True)
     examples = []
     for episode in episodes:
@@ -24,7 +31,8 @@ def export_llamafactory(episodes: list[Episode], skills: list[Skill], out_dir: P
             continue
         instruction = "Given this coding-agent task, choose the route, key procedure, and verification plan."
         input_text = _episode_prompt(episode, skills)
-        output_text = _episode_target(episode)
+        draft = _episode_target(episode)
+        output_text = polish_target(episode, draft, teacher_cmd=teacher_cmd).output
         examples.append({"instruction": instruction, "input": input_text, "output": output_text})
 
     data_path = out_dir / f"{dataset_name}.json"

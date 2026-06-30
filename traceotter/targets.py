@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Iterable
 
 from .io import write_json
+from .llm import polish_target
 from .models import Episode, Step
 
 
@@ -19,14 +20,23 @@ TARGET_FILENAMES = {
 }
 
 
-def export_targets(episodes: list[Episode], out_dir: Path, targets: Iterable[str] | None = None) -> dict[str, object]:
+def export_targets(
+    episodes: list[Episode],
+    out_dir: Path,
+    targets: Iterable[str] | None = None,
+    teacher_cmd: str | None = None,
+) -> dict[str, object]:
     selected = _selected_targets(targets)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     files: dict[str, str] = {}
     counts: dict[str, int] = {}
     for target in selected:
-        rows = [_row_for(target, episode) for episode in episodes if _include_episode(target, episode)]
+        rows = [
+            _row_for(target, episode, teacher_cmd=teacher_cmd)
+            for episode in episodes
+            if _include_episode(target, episode)
+        ]
         path = out_dir / TARGET_FILENAMES[target]
         write_json(path, rows)
         files[target] = str(path)
@@ -62,8 +72,9 @@ def _imitable_completed(episode: Episode) -> bool:
     return episode.outcome.status == "completed" and episode.labels.should_imitate
 
 
-def _row_for(target: str, episode: Episode) -> dict[str, object]:
-    expected_label, expected_output = _expected(target, episode)
+def _row_for(target: str, episode: Episode, *, teacher_cmd: str | None = None) -> dict[str, object]:
+    expected_label, draft_output = _expected(target, episode)
+    expected_output = polish_target(episode, draft_output, teacher_cmd=teacher_cmd).output
     return {
         "target": target,
         "instruction": _instruction(target),
