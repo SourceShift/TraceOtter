@@ -13,7 +13,9 @@ already owns the hardest input both need — real teacher trajectories — so th
 roadmap now makes that explicit.
 
 See [RESEARCH-2026.md](RESEARCH-2026.md) for the grounding, citations, and the
-reasoning behind each change.
+reasoning behind each change, and [REVIEW-2026.md](REVIEW-2026.md) for a
+research-grounded critique of what the current implementation got wrong (after
+running on real history) and the prioritized fix plan.
 
 ## Milestones
 
