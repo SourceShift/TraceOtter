@@ -342,14 +342,73 @@ def _has_redundant_loop(steps: list[Step]) -> bool:
 
 
 def _candidate_skill_lines(steps: list[Step]) -> list[str]:
-    skills: list[str] = []
-    if any("worktree" in s.summary.lower() for s in steps):
-        skills.append("Use a task-specific worktree for non-trivial repository implementation.")
-    if any(s.action_kind == "test" for s in steps):
-        skills.append("Run focused verification after implementation and record exact commands.")
-    if any("dirty" in s.summary.lower() or "unrelated" in s.summary.lower() for s in steps):
-        skills.append("Preserve unrelated dirty-tree changes and stage only owned files.")
-    return skills
+    """Deterministically mine skill candidates from episode step structure.
+
+    Three structural sources feed the candidate set, each producing phrases
+    that describe the pattern itself rather than any fixed keyword:
+
+      1. Adjacent action-kind n-grams (``plan+search``, ``edit+test``) reveal
+         process shape.
+      2. Command-family phrases (``cmd:pytest``, ``cmd:make-test``) reduce
+         arbitrary shell invocations to stable families.
+      3. Transition patterns (``search-then-edit``, ``edit-then-test``) flag
+         recurring file-operation sequences grounded in action kinds.
+
+    Output is sorted, deduplicated within the episode, and has no hardcoded
+    three-string cap. Sparse episodes simply contribute fewer candidates.
+    """
+    candidates: set[str] = set()
+
+    kinds: list[str] = [step.action_kind for step in steps]
+    for prev, curr in zip(kinds, kinds[1:]):
+        candidates.add(f"{prev}+{curr}")
+
+    seen_families: set[str] = set()
+    for step in steps:
+        if not step.command:
+            continue
+        family = _command_family(step.command)
+        if family and family not in seen_families:
+            seen_families.add(family)
+            candidates.add(f"cmd:{family}")
+
+    edit_count = sum(1 for step in steps if step.action_kind == "edit")
+    search_count = sum(1 for step in steps if step.action_kind == "search")
+    read_count = sum(1 for step in steps if step.action_kind == "read")
+    test_count = sum(1 for step in steps if step.action_kind == "test")
+    if search_count >= 1 and edit_count >= 1:
+        candidates.add("search-then-edit")
+    if edit_count >= 1 and test_count >= 1:
+        candidates.add("edit-then-test")
+    if read_count >= 1 and test_count >= 1:
+        candidates.add("read-then-test")
+
+    return sorted(candidates)
+
+
+def _command_family(command: str) -> str | None:
+    """Map a raw shell command to a normalized verification/command family.
+
+    Returns ``None`` for unrecognized commands so the caller can skip them.
+    """
+    low = command.lower().strip()
+    if not low:
+        return None
+    if "pytest" in low:
+        return "pytest"
+    if "go test" in low:
+        return "go-test"
+    if "cargo test" in low:
+        return "cargo-test"
+    if "npm test" in low:
+        return "npm-test"
+    if "vitest" in low or "pnpm vitest" in low:
+        return "vitest"
+    if "py_compile" in low:
+        return "py-compile"
+    if "make test" in low:
+        return "make-test"
+    return None
 
 
 def _failure_modes(steps: list[Step]) -> list[str]:

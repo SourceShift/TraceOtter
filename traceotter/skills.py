@@ -8,30 +8,59 @@ from collections import defaultdict
 from .models import Episode, Skill
 
 
-def consolidate_skills(episodes: list[Episode], min_support: int = 1) -> list[Skill]:
-    grouped: dict[str, list[Episode]] = defaultdict(list)
+def consolidate_skills(episodes: list[Episode], min_support: int = 2) -> list[Skill]:
+    """Aggregate normalized skill candidates across distinct episodes.
+
+    Support is the count of distinct episodes that exhibit a given
+    candidate, not the raw number of candidate occurrences. The default
+    ``min_support=2`` filters one-off patterns unless the caller opts in.
+
+    Confidence is a deterministic monotonic function of support and other
+    quality signals (process score, completion, test execution), capped in
+    ``[0.05, 0.95]``. Template fields (trigger, procedure, verification)
+    are driven by the candidate's structural category rather than keyword
+    branches, so new mined phrases describe themselves rather than legacy
+    fixed cases.
+    """
+    # Map normalized candidate phrase -> ordered set of supporting episode ids.
+    grouped: dict[str, dict[str, None]] = defaultdict(dict)
     for episode in episodes:
+        seen_in_episode: set[str] = set()
         for candidate in episode.labels.useful_skill_candidates:
-            grouped[_normalize(candidate)].append(episode)
+            normalized = _normalize(candidate)
+            if not normalized or normalized in seen_in_episode:
+                continue
+            seen_in_episode.add(normalized)
+            grouped[normalized][episode.episode_id] = None
+
+    episodes_by_id: dict[str, Episode] = {ep.episode_id: ep for ep in episodes}
 
     skills: list[Skill] = []
-    for title, source_episodes in sorted(grouped.items()):
-        if len(source_episodes) < min_support:
+    for title in sorted(grouped):
+        source_ids = sorted(grouped[title].keys())
+        if len(source_ids) < min_support:
             continue
-        source_episodes = sorted(source_episodes, key=lambda ep: ep.episode_id)
-        source_ids = [ep.episode_id for ep in source_episodes]
-        skill_id = "skill_" + hashlib.sha256((title + ",".join(source_ids)).encode("utf-8")).hexdigest()[:12]
-        confidence = _confidence(source_episodes)
+        source_episodes = [
+            episodes_by_id[ep_id] for ep_id in source_ids if ep_id in episodes_by_id
+        ]
+        if not source_episodes:
+            continue
+        support = len(source_ids)
+        skill_id = "skill_" + hashlib.sha256(
+            (title + ",".join(source_ids)).encode("utf-8")
+        ).hexdigest()[:12]
+        category = _categorize(title)
+        confidence = _confidence(source_episodes, support)
         skills.append(
             Skill(
                 skill_id=skill_id,
                 title=title,
-                trigger=_trigger_for(title),
-                procedure=_procedure_for(title),
-                verification=_verification_for(title, source_episodes),
+                trigger=_trigger_for(category),
+                procedure=_procedure_for(category),
+                verification=_verification_for(source_episodes, support),
                 source_episode_ids=source_ids,
                 confidence=confidence,
-                status=_status_for(confidence, len(source_episodes)),
+                status=_status_for(confidence, support),
             )
         )
     return skills
@@ -41,59 +70,101 @@ def _normalize(text: str) -> str:
     return " ".join(text.strip().split())
 
 
-def _trigger_for(title: str) -> str:
+def _categorize(title: str) -> str:
+    """Bucket a normalized candidate phrase into a stable category.
+
+    Categories come from the phrase's own structure (``cmd:`` prefix,
+    transition markers, action-kind n-grams containing ``+``), not from
+    any keyword match. This keeps template generation stable as the
+    miner surfaces new phrase types.
+    """
     low = title.lower()
-    if "worktree" in low:
-        return "Non-trivial repository implementation or multi-file change."
-    if "verification" in low:
-        return "After editing code, migrations, prompts, or tests."
-    if "dirty-tree" in low:
-        return "Before staging, committing, or moving changes between worktrees."
-    return "When the current task resembles the source episodes."
+    if low.startswith("cmd:"):
+        return "verification"
+    if "search-then-edit" in low or "edit-then-test" in low or "read-then-test" in low:
+        return "process_pattern"
+    if "+" in low:
+        return "process_pattern"
+    return "general"
 
 
-def _procedure_for(title: str) -> list[str]:
-    low = title.lower()
-    if "worktree" in low:
+def _trigger_for(category: str) -> str:
+    if category == "verification":
+        return "After editing code or running tools, record the smallest verification command and its outcome."
+    if category == "process_pattern":
+        return "When the current task resembles the action sequence that produced this pattern."
+    return "When the current task resembles the supporting episodes."
+
+
+def _procedure_for(category: str) -> list[str]:
+    if category == "verification":
         return [
-            "Inspect git status in the primary checkout.",
-            "Create or use a task-specific worktree for implementation.",
-            "Keep unrelated user changes out of the task diff.",
-            "Merge back only after focused verification passes.",
-        ]
-    if "verification" in low:
-        return [
-            "Identify the smallest relevant verification command.",
+            "Identify the smallest relevant verification command from the supporting episodes.",
             "Run the focused test or static check.",
             "Record exact command, result, and any skipped checks.",
         ]
-    if "dirty-tree" in low:
+    if category == "process_pattern":
         return [
-            "List modified and untracked files.",
-            "Classify files as owned by this task or unrelated.",
-            "Stage and commit only owned files.",
+            "Follow the observed action sequence demonstrated by the supporting episodes.",
+            "Inspect the supporting episodes for grounded context before applying.",
+            "Verify before promotion.",
         ]
-    return ["Apply the procedure demonstrated by the supporting episodes.", "Verify before promotion."]
+    return [
+        "Apply the procedure demonstrated by the supporting episodes.",
+        "Verify before promotion.",
+    ]
 
 
-def _verification_for(title: str, episodes: list[Episode]) -> list[str]:
-    support = len(episodes)
+def _verification_for(episodes: list[Episode], support: int) -> list[str]:
     completed = sum(1 for episode in episodes if episode.outcome.status == "completed")
     tested = sum(1 for episode in episodes if episode.outcome.tests_run)
-    avg_process = sum(episode.labels.process_score for episode in episodes) / support
-    evidence = f"Evidence: support={support}, completed={completed}, tested={tested}, avgProcessScore={avg_process:.2f}."
-    if "verification" in title.lower():
-        return ["A concrete test/check command is present in the final episode outcome.", evidence]
-    return ["At least one source episode completed successfully.", "No high-risk failure mode contradicts the skill.", evidence]
+    n = support
+    process_avg = (
+        sum(episode.labels.process_score for episode in episodes) / n if n else 0.0
+    )
+    evidence = (
+        f"Evidence: support={support}, completed={completed}, "
+        f"tested={tested}, avgProcessScore={process_avg:.2f}."
+    )
+    return [
+        "At least one source episode completed successfully.",
+        "No high-risk failure mode contradicts the skill.",
+        evidence,
+    ]
 
 
-def _confidence(episodes: list[Episode]) -> float:
-    support_score = min(0.3, 0.1 * len(episodes))
-    process_score = sum(episode.labels.process_score for episode in episodes) / len(episodes)
-    completion_score = sum(1 for episode in episodes if episode.outcome.status == "completed") / len(episodes)
-    test_score = sum(1 for episode in episodes if episode.outcome.tests_run and episode.outcome.tests_passed is not False) / len(episodes)
-    failure_penalty = min(0.25, 0.05 * sum(len(episode.labels.failure_modes) for episode in episodes))
-    confidence = 0.2 + support_score + 0.2 * process_score + 0.15 * completion_score + 0.1 * test_score - failure_penalty
+def _confidence(episodes: list[Episode], support: int) -> float:
+    """Confidence is a deterministic monotonic function of support.
+
+    Each additional supporting episode adds up to ``0.1`` to a sub-score
+    that itself caps at ``0.4``. Episode-level quality signals
+    (process_score, completion, test execution) and a failure-mode penalty
+    modulate the base. Output is clamped into ``[0.05, 0.95]``.
+    """
+    support_score = min(0.4, 0.1 * support)
+    n = len(episodes)
+    if n == 0:
+        return 0.05
+    process_score = sum(episode.labels.process_score for episode in episodes) / n
+    completion_score = sum(
+        1 for episode in episodes if episode.outcome.status == "completed"
+    ) / n
+    test_score = sum(
+        1
+        for episode in episodes
+        if episode.outcome.tests_run and episode.outcome.tests_passed is not False
+    ) / n
+    failure_penalty = min(
+        0.25, 0.05 * sum(len(episode.labels.failure_modes) for episode in episodes)
+    )
+    confidence = (
+        0.15
+        + support_score
+        + 0.2 * process_score
+        + 0.15 * completion_score
+        + 0.1 * test_score
+        - failure_penalty
+    )
     return round(max(0.05, min(0.95, confidence)), 3)
 
 
