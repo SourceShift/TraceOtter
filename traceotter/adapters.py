@@ -12,6 +12,19 @@ from .models import Episode, Labels, Outcome, Step
 from .redact import redact_text
 
 
+_VERIFICATION_PATTERNS: tuple[str, ...] = (
+    "pytest",
+    "go test",
+    "cargo test",
+    "npm test",
+    "vitest",
+    "py_compile",
+    "make test",
+)
+_UNSAFE_FAILURE_MODES: frozenset[str] = frozenset({"timeout", "blocked", "command_failed"})
+_REDUNDANT_LOOP_THRESHOLD = 3
+
+
 def discover_files(roots: Iterable[Path]) -> list[Path]:
     files: list[Path] = []
     for root in roots:
@@ -187,12 +200,27 @@ def _finish_episode(
 ) -> Episode:
     status = "completed" if any(s.action_kind == "final" for s in steps) else "partial"
     tests = [s.command or s.summary for s in steps if s.action_kind == "test"][:20]
+    detected_verification = _verification_commands(steps)
+    if not tests and detected_verification:
+        tests = detected_verification[:20]
+    failure_modes = list(_failure_modes(steps))
+    if _has_redundant_loop(steps) and "redundant_loop" not in failure_modes:
+        failure_modes.append("redundant_loop")
+    grounding_ratio = _grounding_ratio(steps)
+    unsafe_failure_present = any(mode in _UNSAFE_FAILURE_MODES for mode in failure_modes)
+    should_imitate = (
+        status == "completed"
+        and bool(tests)
+        and not _has_redundant_loop(steps)
+        and not unsafe_failure_present
+    )
     labels = Labels(
-        should_imitate=status == "completed" and bool(tests),
+        should_imitate=should_imitate,
         useful_skill_candidates=_candidate_skill_lines(steps),
-        failure_modes=_failure_modes(steps),
+        failure_modes=failure_modes,
         process_score=min(1.0, 0.2 + (0.2 if tests else 0.0) + (0.2 if status == "completed" else 0.0)),
         cost_efficiency_score=0.5,
+        grounding_ratio=grounding_ratio,
     )
     return Episode(
         episode_id=_episode_id(path, rows),
@@ -261,6 +289,56 @@ def _step_kind(text: str, payload: dict[str, Any]) -> str:
     if "plan" in low or "i’ll" in low or "i'm going to" in low:
         return "plan"
     return "other"
+
+
+def _is_verification_command(command: str) -> bool:
+    if not command:
+        return False
+    probe = command.lower()
+    return any(pattern in probe for pattern in _VERIFICATION_PATTERNS)
+
+
+def _verification_commands(steps: list[Step]) -> list[str]:
+    seen: set[str] = set()
+    detected: list[str] = []
+    for step in steps:
+        if step.action_kind == "test":
+            candidate = step.command or step.summary
+            if candidate and candidate not in seen:
+                detected.append(candidate)
+                seen.add(candidate)
+            continue
+        if step.command and _is_verification_command(step.command) and step.command not in seen:
+            detected.append(step.command)
+            seen.add(step.command)
+    return detected
+
+
+def _grounding_ratio(steps: list[Step]) -> float:
+    if not steps:
+        return 0.0
+    grounded = sum(1 for step in steps if step.grounded_in_evidence)
+    return grounded / len(steps)
+
+
+def _has_redundant_loop(steps: list[Step]) -> bool:
+    command_counts: dict[str, int] = {}
+    for step in steps:
+        if step.command:
+            command_counts[step.command] = command_counts.get(step.command, 0) + 1
+    if any(count >= _REDUNDANT_LOOP_THRESHOLD for count in command_counts.values()):
+        return True
+    consecutive = 1
+    prev_summary: str | None = None
+    for step in steps:
+        if prev_summary is not None and step.summary == prev_summary:
+            consecutive += 1
+            if consecutive >= _REDUNDANT_LOOP_THRESHOLD:
+                return True
+        else:
+            consecutive = 1
+            prev_summary = step.summary
+    return False
 
 
 def _candidate_skill_lines(steps: list[Step]) -> list[str]:

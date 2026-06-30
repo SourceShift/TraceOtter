@@ -69,6 +69,7 @@ class Labels:
     user_preference_signals: list[str] = field(default_factory=list)
     process_score: float = 0.0
     cost_efficiency_score: float = 0.0
+    grounding_ratio: float = 0.0
 
     def to_dict(self) -> JsonDict:
         return {
@@ -78,6 +79,7 @@ class Labels:
             "userPreferenceSignals": self.user_preference_signals,
             "processScore": self.process_score,
             "costEfficiencyScore": self.cost_efficiency_score,
+            "groundingRatio": self.grounding_ratio,
         }
 
 
