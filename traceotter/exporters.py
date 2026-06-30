@@ -4,8 +4,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from .adapters import _has_redundant_loop, _verification_commands
+from .eval import _expected_route
 from .io import write_json
-from .models import Episode, Skill
+from .models import Episode, Skill, Step
+
+
+_NOISY_ACTION_KINDS: frozenset[str] = frozenset({"other", "narrative", "chat", "filler"})
+_GROUNDED_PROCEDURE_KINDS: frozenset[str] = frozenset({"plan", "search", "read", "edit", "test", "artifact"})
+_MAX_PROCEDURE_STEPS = 8
+_CONSECUTIVE_DUPLICATE_WINDOW = 2
 
 
 def export_llamafactory(episodes: list[Episode], skills: list[Skill], out_dir: Path, dataset_name: str = "traceotter_sft") -> dict[str, str]:
@@ -72,14 +80,96 @@ def _episode_prompt(episode: Episode, skills: list[Skill]) -> str:
 
 
 def _episode_target(episode: Episode) -> str:
-    tests = "\n".join(f"- {cmd}" for cmd in episode.outcome.tests_run) or "- focused verification not recorded"
-    skills = "\n".join(f"- {s}" for s in episode.labels.useful_skill_candidates) or "- no reusable skill"
+    route = _target_route(episode)
+    procedure = _target_procedure(episode)
+    verification = _target_verification(episode)
     return (
-        f"route: {'direct_edit' if episode.task_type in {'bug_fix', 'training'} else 'docs_or_review'}\n"
-        f"procedure:\n{skills}\n"
-        f"verification:\n{tests}\n"
+        f"route: {route}\n"
+        f"procedure:\n{procedure}\n"
+        f"verification:\n{verification}\n"
         f"outcome_status: {episode.outcome.status}"
     )
+
+
+def _target_route(episode: Episode) -> str:
+    return _expected_route(episode)
+
+
+def _target_procedure(episode: Episode) -> str:
+    loop_signatures = _loop_step_signatures(episode.steps) if _has_redundant_loop(episode.steps) else set()
+    grounded = [step for step in episode.steps if not step.noisy]
+    lines: list[str] = []
+    seen_signatures: set[tuple[str, str]] = set()
+    prev_summary: str | None = None
+    consecutive_dup = 0
+    for step in grounded:
+        if step.action_kind in _NOISY_ACTION_KINDS:
+            continue
+        if step.action_kind not in _GROUNDED_PROCEDURE_KINDS:
+            continue
+        if not step.grounded_in_evidence and not step.command:
+            continue
+        if (step.action_kind, (step.command or "").strip()) in loop_signatures:
+            continue
+        signature = (step.action_kind, (step.command or "").strip())
+        if signature in seen_signatures:
+            continue
+        if prev_summary is not None and step.summary.strip() == prev_summary.strip():
+            consecutive_dup += 1
+            if consecutive_dup >= _CONSECUTIVE_DUPLICATE_WINDOW:
+                continue
+        else:
+            consecutive_dup = 0
+        seen_signatures.add(signature)
+        prev_summary = step.summary
+        lines.append(_format_procedure_step(step))
+        if len(lines) >= _MAX_PROCEDURE_STEPS:
+            break
+    if lines:
+        return "\n".join(lines)
+    skill_candidates = [s for s in episode.labels.useful_skill_candidates if s]
+    if skill_candidates:
+        return "\n".join(f"- {candidate}" for candidate in skill_candidates[:_MAX_PROCEDURE_STEPS])
+    return "- no grounded procedure available"
+
+
+def _loop_step_signatures(steps: list[Step]) -> set[tuple[str, str]]:
+    signatures: set[tuple[str, str]] = set()
+    for step in steps:
+        if step.command:
+            signatures.add((step.action_kind, step.command.strip()))
+    command_counts: dict[tuple[str, str], int] = {}
+    for signature in signatures:
+        count = sum(1 for step in steps if (step.action_kind, (step.command or "").strip()) == signature)
+        if count >= 3:
+            command_counts[signature] = count
+    summary_counts: dict[str, int] = {}
+    for step in steps:
+        key = step.summary.strip()
+        if not key:
+            continue
+        summary_counts[key] = summary_counts.get(key, 0) + 1
+    loop_summaries = {summary for summary, count in summary_counts.items() if count >= 3}
+    loop_signatures: set[tuple[str, str]] = set(command_counts.keys())
+    for step in steps:
+        if step.summary.strip() in loop_summaries:
+            loop_signatures.add((step.action_kind, (step.command or "").strip()))
+    return loop_signatures
+
+
+def _format_procedure_step(step: Step) -> str:
+    command = (step.command or "").strip()
+    summary = step.summary.strip()
+    if command and command != summary:
+        return f"- {step.action_kind}: {summary} ({command})"
+    return f"- {step.action_kind}: {summary}"
+
+
+def _target_verification(episode: Episode) -> str:
+    commands = list(dict.fromkeys(list(episode.outcome.tests_run) + _verification_commands(episode.steps)))
+    if commands:
+        return "\n".join(f"- {cmd}" for cmd in commands)
+    return "- verification not recorded"
 
 
 def _llamafactory_config(dataset_name: str) -> dict[str, object]:

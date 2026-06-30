@@ -7,8 +7,15 @@ import sys
 from pathlib import Path
 
 from traceotter.adapters import parse_file
-from traceotter.eval import run_eval
-from traceotter.exporters import _should_export_for_sft, export_llamafactory
+from traceotter.eval import _expected_route, run_eval
+from traceotter.exporters import (
+    _episode_target,
+    _should_export_for_sft,
+    _target_procedure,
+    _target_route,
+    _target_verification,
+    export_llamafactory,
+)
 from traceotter.io import read_jsonl, write_jsonl
 from traceotter.models import Episode, Labels, Outcome, Step
 from traceotter.mix import run_mix
@@ -113,7 +120,254 @@ def test_export_includes_useful_partial_episodes(tmp_path: Path) -> None:
 
     dataset = json.loads(Path(result["dataset"]).read_text(encoding="utf-8"))
     assert len(dataset) == 1
-    assert "focused verification not recorded" in dataset[0]["output"]
+    assert "verification not recorded" in dataset[0]["output"]
+
+
+def test_target_route_delegates_to_expected_route_canonical() -> None:
+    episode = Episode(
+        episode_id="ep_route_worktree",
+        source="fixture",
+        source_path="/tmp/rollout.jsonl",
+        user_goal="Open a worktree to isolate the fix",
+        task_type="bug_fix",
+        scope="single_file",
+        steps=[
+            Step(index=0, actor="assistant", action_kind="edit", summary="git worktree add ../wt -b fix", command="git worktree add ../wt -b fix"),
+        ],
+        outcome=Outcome(status="completed", tests_run=["pytest tests/test_wt.py"], tests_passed=True),
+        labels=Labels(should_imitate=True, process_score=0.8),
+    )
+    assert _target_route(episode) == _expected_route(episode) == "worktree"
+
+    docs_episode = Episode(
+        episode_id="ep_route_docs",
+        source="fixture",
+        source_path="/tmp/rollout.jsonl",
+        user_goal="Write documentation for the new module",
+        task_type="docs",
+        scope="single_file",
+        steps=[
+            Step(index=0, actor="assistant", action_kind="edit", summary="update README", command="edit README.md"),
+        ],
+        outcome=Outcome(status="completed", tests_run=["pytest tests/test_docs.py"], tests_passed=True),
+        labels=Labels(should_imitate=True, process_score=0.8),
+    )
+    assert _target_route(docs_episode) == _expected_route(docs_episode) == "docs_or_review"
+
+    edit_episode = Episode(
+        episode_id="ep_route_edit",
+        source="fixture",
+        source_path="/tmp/rollout.jsonl",
+        user_goal="Patch the parser",
+        task_type="bug_fix",
+        scope="single_file",
+        steps=[
+            Step(index=0, actor="assistant", action_kind="edit", summary="patch parser", command="edit parser.py"),
+        ],
+        outcome=Outcome(status="completed", tests_run=["pytest tests/test_parser.py"], tests_passed=True),
+        labels=Labels(should_imitate=True, process_score=0.8),
+    )
+    assert _target_route(edit_episode) == _expected_route(edit_episode) == "direct_edit"
+
+
+def test_target_procedure_synthesizes_grounded_steps_from_partial_episode() -> None:
+    episode = Episode(
+        episode_id="ep_proc_partial",
+        source="codex_jsonl",
+        source_path="/tmp/rollout.jsonl",
+        cwd="/repo",
+        repo="repo",
+        user_goal="Investigate checkout bug",
+        task_type="bug_fix",
+        scope="single_file",
+        steps=[
+            Step(index=0, actor="assistant", action_kind="plan", summary="Read failing test path and trace inputs.", grounded_in_evidence=True),
+            Step(index=1, actor="assistant", action_kind="search", summary="rg over checkout module", command="rg -n 'def total' checkout.py", grounded_in_evidence=True),
+            Step(index=2, actor="assistant", action_kind="edit", summary="Patch the rounding branch", command="edit checkout.py", grounded_in_evidence=True),
+            Step(index=3, actor="assistant", action_kind="test", summary="Run focused pytest", command="pytest tests/test_checkout.py -q", grounded_in_evidence=True),
+        ],
+        outcome=Outcome(status="partial"),
+        labels=Labels(should_imitate=False, process_score=0.3),
+    )
+
+    procedure = _target_procedure(episode)
+
+    assert "plan: Read failing test path" in procedure
+    assert "search:" in procedure
+    assert "edit:" in procedure
+    assert "test:" in procedure
+    assert "no grounded procedure" not in procedure
+    assert "no reusable skill" not in procedure
+    assert _target_route(episode) == "direct_edit"
+
+
+def test_target_procedure_excludes_ungrounded_and_noisy_steps() -> None:
+    episode = Episode(
+        episode_id="ep_proc_filter",
+        source="codex_jsonl",
+        source_path="/tmp/rollout.jsonl",
+        cwd="/repo",
+        repo="repo",
+        user_goal="Patch the cache",
+        task_type="bug_fix",
+        scope="single_file",
+        steps=[
+            Step(index=0, actor="assistant", action_kind="plan", summary="Plan a small change", grounded_in_evidence=True),
+            Step(index=1, actor="assistant", action_kind="other", summary="I'll think about this for a moment", noisy=True),
+            Step(index=2, actor="assistant", action_kind="edit", summary="Drop the stray comment", grounded_in_evidence=False),
+            Step(index=3, actor="assistant", action_kind="edit", summary="Patch the cache eviction", command="edit cache.py", grounded_in_evidence=True),
+            Step(index=4, actor="assistant", action_kind="test", summary="Run the focused test", command="pytest tests/test_cache.py", grounded_in_evidence=True),
+        ],
+        outcome=Outcome(status="partial"),
+        labels=Labels(should_imitate=False, process_score=0.3),
+    )
+
+    procedure = _target_procedure(episode)
+
+    assert "noisy" not in procedure.lower()
+    assert "I'll think about this" not in procedure
+    assert "Drop the stray comment" not in procedure
+    assert "Patch the cache eviction" in procedure
+    assert "pytest tests/test_cache.py" in procedure
+
+
+def test_target_procedure_drops_redundant_loop_steps() -> None:
+    loop_step = Step(index=2, actor="assistant", action_kind="test", summary="retry the build", command="pytest tests/test_x.py", grounded_in_evidence=True)
+    episode = Episode(
+        episode_id="ep_proc_loop",
+        source="codex_jsonl",
+        source_path="/tmp/rollout.jsonl",
+        cwd="/repo",
+        repo="repo",
+        user_goal="Fix flaky test",
+        task_type="bug_fix",
+        scope="single_file",
+        steps=[
+            Step(index=0, actor="assistant", action_kind="plan", summary="Trace the flake and form a hypothesis", grounded_in_evidence=True),
+            Step(index=1, actor="assistant", action_kind="edit", summary="Stabilize fixture", command="edit tests/conftest.py", grounded_in_evidence=True),
+            loop_step,
+            loop_step,
+            loop_step,
+        ],
+        outcome=Outcome(status="partial"),
+        labels=Labels(should_imitate=False, process_score=0.2, failure_modes=["redundant_loop"]),
+    )
+
+    procedure = _target_procedure(episode)
+    lines = [line for line in procedure.splitlines() if line.strip()]
+
+    assert "Trace the flake" in procedure
+    assert "Stabilize fixture" in procedure
+    assert "retry the build" not in procedure
+    assert "pytest tests/test_x.py" not in procedure
+
+
+def test_target_procedure_dedupes_consecutive_summaries() -> None:
+    episode = Episode(
+        episode_id="ep_proc_dup",
+        source="codex_jsonl",
+        source_path="/tmp/rollout.jsonl",
+        cwd="/repo",
+        repo="repo",
+        user_goal="Tighten the parser loop",
+        task_type="bug_fix",
+        scope="single_file",
+        steps=[
+            Step(index=0, actor="assistant", action_kind="plan", summary="Identify the duplicate-pass cost", grounded_in_evidence=True),
+            Step(index=1, actor="assistant", action_kind="edit", summary="Cache the parse result", command="edit parser.py", grounded_in_evidence=True),
+            Step(index=2, actor="assistant", action_kind="edit", summary="Cache the parse result", command="edit parser.py", grounded_in_evidence=True),
+            Step(index=3, actor="assistant", action_kind="test", summary="Run the focused test", command="pytest tests/test_parser.py", grounded_in_evidence=True),
+        ],
+        outcome=Outcome(status="partial"),
+        labels=Labels(should_imitate=False, process_score=0.3),
+    )
+
+    procedure = _target_procedure(episode)
+    occurrences = procedure.count("Cache the parse result")
+
+    assert occurrences == 1
+
+
+def test_target_verification_uses_recorded_and_detected_commands() -> None:
+    episode = Episode(
+        episode_id="ep_verif_recorded",
+        source="codex_jsonl",
+        source_path="/tmp/rollout.jsonl",
+        cwd="/repo",
+        repo="repo",
+        user_goal="Patch the checkout",
+        task_type="bug_fix",
+        scope="single_file",
+        steps=[
+            Step(index=0, actor="assistant", action_kind="plan", summary="Read failing test path", grounded_in_evidence=True),
+            Step(index=1, actor="assistant", action_kind="test", summary="Run focused pytest", command="pytest tests/test_checkout.py -q", grounded_in_evidence=True),
+            Step(index=2, actor="assistant", action_kind="edit", summary="Patch the rounding", command="edit checkout.py", grounded_in_evidence=True),
+        ],
+        outcome=Outcome(status="completed", tests_run=["pytest tests/test_checkout.py -q"], tests_passed=True),
+        labels=Labels(should_imitate=True, process_score=0.8),
+    )
+
+    verification = _target_verification(episode)
+
+    assert "pytest tests/test_checkout.py -q" in verification
+    assert "verification not recorded" not in verification
+
+    step_only = Episode(
+        episode_id="ep_verif_step_only",
+        source="codex_jsonl",
+        source_path="/tmp/rollout.jsonl",
+        cwd="/repo",
+        repo="repo",
+        user_goal="Patch the parser",
+        task_type="bug_fix",
+        scope="single_file",
+        steps=[
+            Step(index=0, actor="assistant", action_kind="test", summary="Run focused pytest", command="pytest tests/test_parser.py -q", grounded_in_evidence=True),
+        ],
+        outcome=Outcome(status="partial"),
+        labels=Labels(should_imitate=False, process_score=0.3),
+    )
+
+    assert "pytest tests/test_parser.py -q" in _target_verification(step_only)
+    assert _target_verification(
+        Episode(
+            episode_id="ep_verif_empty",
+            source="fixture",
+            source_path="/tmp/rollout.jsonl",
+            user_goal="no verification",
+            steps=[Step(index=0, actor="assistant", action_kind="plan", summary="plan", grounded_in_evidence=True)],
+            outcome=Outcome(status="partial"),
+            labels=Labels(should_imitate=False, process_score=0.1),
+        )
+    ) == "- verification not recorded"
+
+
+def test_episode_target_keeps_thin_partial_episode_grounded() -> None:
+    """Regression: a partial episode must yield a non-empty grounded target, not 'no reusable skill'."""
+    episode = Episode(
+        episode_id="ep_thin_partial",
+        source="codex_jsonl",
+        source_path="/tmp/rollout.jsonl",
+        cwd="/repo",
+        repo="repo",
+        user_goal="Investigate the test flake",
+        task_type="bug_fix",
+        scope="single_file",
+        steps=[
+            Step(index=0, actor="assistant", action_kind="plan", summary="Re-read the failing path and form a hypothesis.", grounded_in_evidence=True),
+            Step(index=1, actor="assistant", action_kind="search", summary="rg the failing symbol", command="rg -n 'parse_row' parser.py", grounded_in_evidence=True),
+        ],
+        outcome=Outcome(status="partial"),
+        labels=Labels(should_imitate=False, process_score=0.25, useful_skill_candidates=["focused verification"]),
+    )
+
+    output = _episode_target(episode)
+
+    assert "no reusable skill" not in output
+    assert "Re-read the failing path" in output
+    assert "rg the failing symbol" in output
+    assert "verification not recorded" in output
+    assert output.startswith("route: direct_edit\nprocedure:")
 
 
 def test_quality_reports_and_filters_unsafe_episodes(tmp_path: Path) -> None:
