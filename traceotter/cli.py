@@ -64,6 +64,20 @@ def main() -> int:
     p_eval.add_argument("--out", required=True, type=Path, help="Directory for evaluation report artifacts")
     p_eval.add_argument("--holdout-ratio", type=float, default=1.0, help="Deterministic suffix split ratio to evaluate")
 
+    p_curation = sub.add_parser(
+        "curation-ab",
+        help="A/B-compare quality warnings; recommend exclude only when filtering improves eval metrics",
+    )
+    p_curation.add_argument("--episodes", required=True, type=Path, help="Normalized episodes.jsonl file")
+    p_curation.add_argument("--predictions", required=True, type=Path, help="JSONL predictions keyed by episodeId")
+    p_curation.add_argument("--out", required=True, type=Path, help="Directory for curation_ab.json, report.md, and per-warning eval artifacts")
+    p_curation.add_argument(
+        "--warning",
+        action="append",
+        default=[],
+        help="Restrict the A/B to specific warning types; repeatable. Default = all detected.",
+    )
+
     p_reward = sub.add_parser("export-reward", help="Export preference, process, verifiable, and verl reward artifacts")
     p_reward.add_argument("--episodes", required=True, type=Path)
     p_reward.add_argument("--eval", required=True, type=Path)
@@ -155,6 +169,17 @@ def main() -> int:
         except (FileNotFoundError, ValueError) as exc:
             return _emit(args, {"ok": False, "error": str(exc)})
         return _emit(args, result.report)
+    if args.cmd == "curation-ab":
+        from .curation import run_curation_ab, write_curation_ab_report
+
+        warning_types = args.warning if args.warning else None
+        try:
+            report = run_curation_ab(args.episodes, args.predictions, args.out, warning_types)
+        except (FileNotFoundError, ValueError) as exc:
+            return _emit(args, {"ok": False, "error": str(exc)})
+        report_path = write_curation_ab_report(report, args.out)
+        report["reportPath"] = str(report_path)
+        return _emit(args, report)
     if args.cmd == "export-reward":
         episodes = _episodes_from_jsonl(args.episodes)
         try:

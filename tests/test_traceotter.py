@@ -850,6 +850,249 @@ def test_eval_cli_help_supports_json_mode() -> None:
     assert "--out" in completed.stdout
 
 
+def test_curation_ab_recommends_exclude_when_filtering_improves_metrics(tmp_path: Path) -> None:
+    from traceotter.curation import run_curation_ab, write_curation_ab_report
+
+    episodes = [
+        _eval_episode("a_keep", "Fix bug A", ["pytest tests/test_a.py"], 0.9, route_hint="edit file"),
+        _eval_episode("b_keep", "Fix bug B", ["pytest tests/test_b.py"], 0.9, route_hint="edit file"),
+        _eval_episode("c_empty", "", [], 0.9, route_hint="edit file"),
+        _eval_episode("d_empty", "", [], 0.9, route_hint="edit file"),
+    ]
+    episodes_path = tmp_path / "episodes.jsonl"
+    write_jsonl(episodes_path, (episode.to_dict() for episode in episodes))
+
+    predictions_path = tmp_path / "predictions.jsonl"
+    write_jsonl(
+        predictions_path,
+        [
+            {
+                "episodeId": "a_keep",
+                "route": "direct_edit",
+                "verificationCommands": ["pytest tests/test_a.py"],
+                "rejected": False,
+                "processScore": 0.9,
+                "rubric": {"grounded": True, "planned": True, "verified": True},
+            },
+            {
+                "episodeId": "b_keep",
+                "route": "direct_edit",
+                "verificationCommands": ["pytest tests/test_b.py"],
+                "rejected": False,
+                "processScore": 0.9,
+                "rubric": {"grounded": True, "planned": True, "verified": True},
+            },
+            {
+                "episodeId": "c_empty",
+                "route": "worktree",
+                "verificationCommands": [],
+                "rejected": False,
+                "processScore": 0.9,
+                "rubric": {"grounded": True, "planned": True, "verified": False},
+            },
+            {
+                "episodeId": "d_empty",
+                "route": "worktree",
+                "verificationCommands": [],
+                "rejected": False,
+                "processScore": 0.9,
+                "rubric": {"grounded": True, "planned": True, "verified": False},
+            },
+        ],
+    )
+
+    report = run_curation_ab(episodes_path, predictions_path, tmp_path / "scratch", warning_types=["empty_goal"])
+
+    empty = next(row for row in report["warnings"] if row["type"] == "empty_goal")
+    assert report["ok"] is True
+    assert empty["episodesDropped"] == 2
+    assert empty["recommendation"] == "exclude"
+    assert empty["metrics"]["with"]["routeAccuracy"] == 0.5
+    assert empty["metrics"]["without"]["routeAccuracy"] == 1.0
+    assert empty["delta"]["routeAccuracy"] == 0.5
+    assert empty["delta"]["rubricScore"] == 0.0
+
+    report_path = write_curation_ab_report(report, tmp_path / "out")
+    assert report_path.name == "curation_ab.json"
+    assert report_path.exists()
+    assert (tmp_path / "out" / "curation_ab.md").exists()
+    blob = json.loads(report_path.read_text(encoding="utf-8"))
+    assert blob["warnings"][0]["recommendation"] == "exclude"
+
+
+def test_curation_ab_recommends_keep_when_filtering_does_not_improve_metrics(tmp_path: Path) -> None:
+    from traceotter.curation import run_curation_ab
+
+    episodes = [
+        _eval_episode("a_keep", "Fix bug A", ["pytest tests/test_a.py"], 0.9, route_hint="edit file"),
+        _eval_episode("b_keep", "Fix bug B", ["pytest tests/test_b.py"], 0.9, route_hint="edit file"),
+        _eval_episode("c_empty", "", [], 0.9, route_hint="edit file"),
+        _eval_episode("d_empty", "", [], 0.9, route_hint="edit file"),
+    ]
+    episodes_path = tmp_path / "episodes.jsonl"
+    write_jsonl(episodes_path, (episode.to_dict() for episode in episodes))
+
+    predictions_path = tmp_path / "predictions.jsonl"
+    write_jsonl(
+        predictions_path,
+        [
+            {
+                "episodeId": "a_keep",
+                "route": "direct_edit",
+                "verificationCommands": ["pytest tests/test_a.py"],
+                "rejected": False,
+                "processScore": 0.9,
+                "rubric": {"grounded": True, "planned": True, "verified": True},
+            },
+            {
+                "episodeId": "b_keep",
+                "route": "direct_edit",
+                "verificationCommands": ["pytest tests/test_b.py"],
+                "rejected": False,
+                "processScore": 0.9,
+                "rubric": {"grounded": True, "planned": True, "verified": True},
+            },
+            {
+                "episodeId": "c_empty",
+                "route": "direct_edit",
+                "verificationCommands": [],
+                "rejected": False,
+                "processScore": 0.9,
+                "rubric": {"grounded": True, "planned": True, "verified": False},
+            },
+            {
+                "episodeId": "d_empty",
+                "route": "direct_edit",
+                "verificationCommands": [],
+                "rejected": False,
+                "processScore": 0.9,
+                "rubric": {"grounded": True, "planned": True, "verified": False},
+            },
+        ],
+    )
+
+    report = run_curation_ab(episodes_path, predictions_path, tmp_path / "scratch", warning_types=["empty_goal"])
+
+    empty = next(row for row in report["warnings"] if row["type"] == "empty_goal")
+    assert empty["episodesDropped"] == 2
+    assert empty["recommendation"] == "keep"
+    assert empty["metrics"]["with"]["routeAccuracy"] == 1.0
+    assert empty["metrics"]["without"]["routeAccuracy"] == 1.0
+    assert empty["delta"]["routeAccuracy"] == 0.0
+    assert empty["delta"]["verificationCoverage"] == 0.0
+    assert empty["delta"]["rubricScore"] == 0.0
+
+
+def test_curation_ab_cli_help_supports_json_mode() -> None:
+    completed = subprocess.run(
+        [sys.executable, "-m", "traceotter.cli", "--json", "curation-ab", "--help"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    assert "--episodes" in completed.stdout
+    assert "--predictions" in completed.stdout
+    assert "--out" in completed.stdout
+    assert "--warning" in completed.stdout
+
+
+def test_curation_ab_cli_writes_report_and_json_payload(tmp_path: Path) -> None:
+    episodes = [
+        _eval_episode("a_keep", "Fix bug A", ["pytest tests/test_a.py"], 0.9, route_hint="edit file"),
+        _eval_episode("b_keep", "Fix bug B", ["pytest tests/test_b.py"], 0.9, route_hint="edit file"),
+        _eval_episode("c_empty", "", [], 0.9, route_hint="edit file"),
+        _eval_episode("d_empty", "", [], 0.9, route_hint="edit file"),
+    ]
+    episodes_path = tmp_path / "episodes.jsonl"
+    write_jsonl(episodes_path, (episode.to_dict() for episode in episodes))
+
+    predictions_path = tmp_path / "predictions.jsonl"
+    write_jsonl(
+        predictions_path,
+        [
+            {"episodeId": "a_keep", "route": "direct_edit", "verificationCommands": ["pytest tests/test_a.py"], "rejected": False, "processScore": 0.9, "rubric": {"grounded": True, "planned": True, "verified": True}},
+            {"episodeId": "b_keep", "route": "direct_edit", "verificationCommands": ["pytest tests/test_b.py"], "rejected": False, "processScore": 0.9, "rubric": {"grounded": True, "planned": True, "verified": True}},
+            {"episodeId": "c_empty", "route": "worktree", "verificationCommands": [], "rejected": False, "processScore": 0.9, "rubric": {"grounded": True, "planned": True, "verified": False}},
+            {"episodeId": "d_empty", "route": "worktree", "verificationCommands": [], "rejected": False, "processScore": 0.9, "rubric": {"grounded": True, "planned": True, "verified": False}},
+        ],
+    )
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "traceotter.cli",
+            "--json",
+            "curation-ab",
+            "--episodes",
+            str(episodes_path),
+            "--predictions",
+            str(predictions_path),
+            "--out",
+            str(tmp_path / "out"),
+            "--warning",
+            "empty_goal",
+        ],
+        check=True,
+        capture_output=True,
+        env=_subprocess_env(),
+        text=True,
+    )
+
+    payload = json.loads(completed.stdout)
+    assert payload["ok"] is True
+    assert payload["episodes"] == 4
+    assert Path(payload["reportPath"]).exists()
+    assert Path(payload["reportPath"]).name == "curation_ab.json"
+    assert payload["warnings"][0]["type"] == "empty_goal"
+    assert payload["warnings"][0]["recommendation"] == "exclude"
+
+
+def test_curation_ab_cli_returns_error_when_filter_empties_set(tmp_path: Path) -> None:
+    episodes = [
+        _eval_episode("a_empty", "", [], 0.9, route_hint="edit file"),
+        _eval_episode("b_empty", "", [], 0.9, route_hint="edit file"),
+    ]
+    episodes_path = tmp_path / "episodes.jsonl"
+    write_jsonl(episodes_path, (episode.to_dict() for episode in episodes))
+
+    predictions_path = tmp_path / "predictions.jsonl"
+    write_jsonl(
+        predictions_path,
+        [
+            {"episodeId": "a_empty", "route": "direct_edit", "verificationCommands": [], "rejected": False, "processScore": 0.9, "rubric": {"grounded": True, "planned": True, "verified": False}},
+            {"episodeId": "b_empty", "route": "direct_edit", "verificationCommands": [], "rejected": False, "processScore": 0.9, "rubric": {"grounded": True, "planned": True, "verified": False}},
+        ],
+    )
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "traceotter.cli",
+            "--json",
+            "curation-ab",
+            "--episodes",
+            str(episodes_path),
+            "--predictions",
+            str(predictions_path),
+            "--out",
+            str(tmp_path / "out"),
+            "--warning",
+            "empty_goal",
+        ],
+        capture_output=True,
+        env=_subprocess_env(),
+        text=True,
+    )
+
+    payload = json.loads(completed.stdout)
+    assert completed.returncode == 1
+    assert payload["ok"] is False
+    assert "would leave an empty eval set" in payload["error"]
+
+
 def test_reward_export_writes_preferences_process_and_verifiable_rows(tmp_path: Path) -> None:
     episodes = [
         _reward_episode("good", "Fix parser", process_score=0.9, tests_passed=True),
