@@ -97,3 +97,44 @@ def test_expected_route_independent_of_goal_keywords(tmp_path):
     # route follows the ACTION: a worktree command routes to worktree even if the
     # goal says nothing about worktrees
     assert _expected_route(mk("just a normal fix", "git worktree add ../wt")) == "worktree"
+
+
+def _test_session(tmp_path, name, goal, test_output, has_test_cmd=True):
+    """A session that runs a test command and gets `test_output` back as a tool_result."""
+    rows = [{"cwd": "/w", "message": {"role": "user", "content": goal}}]
+    if has_test_cmd:
+        rows.append({"cwd": "/w", "message": {"role": "assistant", "content": "pytest tests/test_x.py"}})
+    rows.append({"cwd": "/w", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "t", "content": test_output, "is_error": False}]}})
+    rows.append({"cwd": "/w", "message": {"role": "assistant", "content": "final: done",
+                                          "usage": {"input_tokens": 500, "output_tokens": 50}}})
+    import json as _j
+    p = tmp_path / f"{name}.jsonl"
+    p.write_text("\n".join(_j.dumps(r) for r in rows))
+    return p
+
+
+def _tp(path):
+    return parse_file(path).outcome.tests_passed
+
+
+def test_tests_passed_parses_real_output(tmp_path):
+    assert _tp(_test_session(tmp_path, "pass", "run tests", "==== 5 passed in 1.2s ====")) is True
+    assert _tp(_test_session(tmp_path, "fail", "run tests", "3 passed, 2 failed in 0.9s")) is False
+    assert _tp(_test_session(tmp_path, "go_ok", "run tests", "ok  \tpkg/foo\t0.01s")) is True
+    assert _tp(_test_session(tmp_path, "cargo_fail", "run tests", "test result: FAILED. 1 passed; 2 failed")) is False
+
+
+def test_tests_passed_none_when_unreadable_or_no_test(tmp_path):
+    # test ran but output has no recognizable result signature → None (not a guess)
+    assert _tp(_test_session(tmp_path, "murky", "run tests", "some build log, nothing conclusive")) is None
+    # no test command at all → None regardless of output text
+    assert _tp(_test_session(tmp_path, "notest", "just chat", "5 passed", has_test_cmd=False)) is None
+
+
+def test_tests_passed_ignores_task_text_claims(tmp_path):
+    # the GOAL claims success, but the actual test output says failed → False.
+    # Proves it reads real output, not the prompt's optimistic wording.
+    assert _tp(_test_session(tmp_path, "liar",
+                             "everything passed, all tests green, completed successfully",
+                             "1 passed, 4 failed in 2.0s")) is False

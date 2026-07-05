@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -66,6 +67,51 @@ def _usage_and_cost(rows: list[dict[str, Any]]) -> tuple[int, int, float]:
         + cache_write * _PRICE_PER_MTOK["cache_write"]
     ) / 1_000_000.0
     return in_tok, out_tok, round(cost, 6)
+
+
+# Test-runner result signatures (pytest / go / cargo / node). Precise structured
+# patterns only — NOT the bare word "failed" (too noisy in general output).
+_TEST_FAIL_RE = re.compile(
+    r"\d+\s+failed|\d+\s+error(?:s|ed)?\b|test result:\s*failed|^\s*---\s*fail|^\s*fail\b|✗",
+    re.MULTILINE | re.IGNORECASE)
+_TEST_PASS_RE = re.compile(
+    r"\d+\s+passed|test result:\s*ok|^\s*ok\s|all tests? pass|✓\s*\d+|\bpassing\b",
+    re.MULTILINE | re.IGNORECASE)
+
+
+def _tool_result_text(rows: list[dict[str, Any]]) -> str:
+    parts: list[str] = []
+    for row in rows:
+        content = (row.get("message") or {}).get("content")
+        if not isinstance(content, list):
+            continue
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "tool_result":
+                c = item.get("content")
+                if isinstance(c, str):
+                    parts.append(c)
+                elif isinstance(c, list):
+                    for sub in c:
+                        if isinstance(sub, dict) and isinstance(sub.get("text"), str):
+                            parts.append(sub["text"])
+    return "\n".join(parts)
+
+
+def _tests_passed(rows: list[dict[str, Any]], tests_ran: bool) -> bool | None:
+    """Parse REAL test-runner output (proof-integrity P1.3). Returns True/False
+    from the actual pass/fail signature in tool_result output, or None when no
+    test ran or the result is unreadable. Replaces the old fabrication
+    (`True if tests and completed`). A failure anywhere wins over a pass."""
+    if not tests_ran:
+        return None
+    text = _tool_result_text(rows)
+    if not text:
+        return None
+    if _TEST_FAIL_RE.search(text):
+        return False
+    if _TEST_PASS_RE.search(text):
+        return True
+    return None
 
 
 def _tool_stats(rows: list[dict[str, Any]]) -> tuple[int, int]:
@@ -317,11 +363,10 @@ def _finish_episode(
         outcome=Outcome(
             status=status,
             tests_run=tests,
-            # Honest: we recorded that a test COMMAND ran, but we do not parse
-            # pass/fail from its output — so we do NOT claim it passed. (Was
-            # `True if tests and completed` — an optimistic fabrication.) Real
-            # pass/fail parsing is proof-integrity fix P1.3.
-            tests_passed=None,
+            # Real pass/fail parsed from the test-runner output in tool_results
+            # (P1.3) — None when no test ran or the result is unreadable. No
+            # longer the old `True if tests and completed` fabrication.
+            tests_passed=_tests_passed(rows, bool(tests)),
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             cost_usd=cost_usd,
