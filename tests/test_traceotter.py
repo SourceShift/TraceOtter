@@ -147,8 +147,11 @@ def test_target_route_delegates_to_expected_route_canonical() -> None:
         user_goal="Write documentation for the new module",
         task_type="docs",
         scope="single_file",
+        # grounded route = ACTIONS taken: a genuine review reads, it does not edit
+        # (the old fixture edited README yet claimed "docs_or_review" — the exact
+        # keyword-vs-action mismatch the grounded label fixes).
         steps=[
-            Step(index=0, actor="assistant", action_kind="edit", summary="update README", command="edit README.md"),
+            Step(index=0, actor="assistant", action_kind="read", summary="read the module and README", command="cat README.md"),
         ],
         outcome=Outcome(status="completed", tests_run=["pytest tests/test_docs.py"], tests_passed=True),
         labels=Labels(should_imitate=True, process_score=0.8),
@@ -368,7 +371,7 @@ def test_episode_target_keeps_thin_partial_episode_grounded() -> None:
     assert "Re-read the failing path" in output
     assert "rg the failing symbol" in output
     assert "verification not recorded" in output
-    assert output.startswith("route: direct_edit\nprocedure:")
+    assert output.startswith("route: docs_or_review\nprocedure:")  # grounded: searched, never edited
 
 
 def test_quality_reports_and_filters_unsafe_episodes(tmp_path: Path) -> None:
@@ -824,7 +827,7 @@ def test_eval_harness_scores_required_cases(tmp_path: Path) -> None:
     result = run_eval(episodes, predictions, tmp_path / "eval")
     cases = {case["episodeId"]: case for case in result.report["cases"]}
 
-    assert result.report["metrics"]["routeAccuracy"] == 0.8
+    assert result.report["metrics"]["routeAccuracy"] == 0.6  # grounded routes (was 0.8 under circular keyword label)
     assert cases["perfect"]["passed"] is True
     assert cases["wrong_route"]["routeCorrect"] is False
     assert cases["missing_verification"]["verificationCoverage"] == 0.0
