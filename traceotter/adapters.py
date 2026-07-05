@@ -38,6 +38,36 @@ def discover_files(roots: Iterable[Path]) -> list[Path]:
     return sorted(set(files))
 
 
+# Approximate per-1M-token prices (Claude Sonnet-class; order-of-magnitude —
+# used for RELATIVE episode cost, exact rates move). Documented, not hidden.
+_PRICE_PER_MTOK = {"input": 3.0, "output": 15.0, "cache_read": 0.30, "cache_write": 3.75}
+# A documented reference episode budget; cost_efficiency = how far under it.
+# This is a stated constant (auditable), NOT a per-episode placeholder value.
+REFERENCE_EPISODE_BUDGET_USD = 0.50
+
+
+def _usage_and_cost(rows: list[dict[str, Any]]) -> tuple[int, int, float]:
+    """Aggregate REAL token usage from the trace's own ``message.usage`` blocks
+    and price it. Returns (input_tokens, output_tokens, cost_usd). Zero when a
+    trace carries no usage — never a fabricated constant."""
+    in_tok = out_tok = cache_read = cache_write = 0
+    for row in rows:
+        usage = (row.get("message") or {}).get("usage") or row.get("usage")
+        if not isinstance(usage, dict):
+            continue
+        in_tok += int(usage.get("input_tokens") or 0)
+        out_tok += int(usage.get("output_tokens") or 0)
+        cache_read += int(usage.get("cache_read_input_tokens") or 0)
+        cache_write += int(usage.get("cache_creation_input_tokens") or 0)
+    cost = (
+        in_tok * _PRICE_PER_MTOK["input"]
+        + out_tok * _PRICE_PER_MTOK["output"]
+        + cache_read * _PRICE_PER_MTOK["cache_read"]
+        + cache_write * _PRICE_PER_MTOK["cache_write"]
+    ) / 1_000_000.0
+    return in_tok, out_tok, round(cost, 6)
+
+
 def load_jsonl(path: Path, limit: int | None = None) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     with path.open("r", encoding="utf-8", errors="replace") as handle:
@@ -214,12 +244,19 @@ def _finish_episode(
         and not _has_redundant_loop(steps)
         and not unsafe_failure_present
     )
+    # Real measured cost from the trace's own usage — replaces the old constant
+    # 0.5 (proof-integrity fix P1.1). Efficiency = how far under a documented
+    # reference budget the episode ran; a function of ACTUAL token spend, not of
+    # the task text — so it varies per episode and can't be re-derived from the
+    # prompt keywords (the circularity guard test asserts this).
+    input_tokens, output_tokens, cost_usd = _usage_and_cost(rows)
+    cost_efficiency = max(0.0, min(1.0, 1.0 - cost_usd / REFERENCE_EPISODE_BUDGET_USD))
     labels = Labels(
         should_imitate=should_imitate,
         useful_skill_candidates=_candidate_skill_lines(steps),
         failure_modes=failure_modes,
         process_score=min(1.0, 0.2 + (0.2 if tests else 0.0) + (0.2 if status == "completed" else 0.0)),
-        cost_efficiency_score=0.5,
+        cost_efficiency_score=cost_efficiency,
         grounding_ratio=grounding_ratio,
     )
     return Episode(
@@ -234,7 +271,18 @@ def _finish_episode(
         task_type=_classify_task(user_goal or path.stem),
         scope="multi_file" if sum(bool(s.files) for s in steps) > 1 else "unknown",
         steps=steps,
-        outcome=Outcome(status=status, tests_run=tests, tests_passed=True if tests and status == "completed" else None),
+        outcome=Outcome(
+            status=status,
+            tests_run=tests,
+            # Honest: we recorded that a test COMMAND ran, but we do not parse
+            # pass/fail from its output — so we do NOT claim it passed. (Was
+            # `True if tests and completed` — an optimistic fabrication.) Real
+            # pass/fail parsing is proof-integrity fix P1.3.
+            tests_passed=None,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cost_usd=cost_usd,
+        ),
         labels=labels,
     )
 
