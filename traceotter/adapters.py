@@ -38,6 +38,53 @@ def discover_files(roots: Iterable[Path]) -> list[Path]:
     return sorted(set(files))
 
 
+# Approximate per-1M-token prices (Claude Sonnet-class; order-of-magnitude —
+# used for RELATIVE episode cost, exact rates move). Documented, not hidden.
+_PRICE_PER_MTOK = {"input": 3.0, "output": 15.0, "cache_read": 0.30, "cache_write": 3.75}
+# A documented reference episode budget; cost_efficiency = how far under it.
+# This is a stated constant (auditable), NOT a per-episode placeholder value.
+REFERENCE_EPISODE_BUDGET_USD = 0.50
+
+
+def _usage_and_cost(rows: list[dict[str, Any]]) -> tuple[int, int, float]:
+    """Aggregate REAL token usage from the trace's own ``message.usage`` blocks
+    and price it. Returns (input_tokens, output_tokens, cost_usd). Zero when a
+    trace carries no usage — never a fabricated constant."""
+    in_tok = out_tok = cache_read = cache_write = 0
+    for row in rows:
+        usage = (row.get("message") or {}).get("usage") or row.get("usage")
+        if not isinstance(usage, dict):
+            continue
+        in_tok += int(usage.get("input_tokens") or 0)
+        out_tok += int(usage.get("output_tokens") or 0)
+        cache_read += int(usage.get("cache_read_input_tokens") or 0)
+        cache_write += int(usage.get("cache_creation_input_tokens") or 0)
+    cost = (
+        in_tok * _PRICE_PER_MTOK["input"]
+        + out_tok * _PRICE_PER_MTOK["output"]
+        + cache_read * _PRICE_PER_MTOK["cache_read"]
+        + cache_write * _PRICE_PER_MTOK["cache_write"]
+    ) / 1_000_000.0
+    return in_tok, out_tok, round(cost, 6)
+
+
+def _tool_stats(rows: list[dict[str, Any]]) -> tuple[int, int]:
+    """Count REAL tool calls and tool errors from the trace's own
+    ``tool_result`` blocks (`is_error`). Returns (tool_calls, tool_errors).
+    Real reliability signal — replaces the constant/keyword outcome labels."""
+    calls = errors = 0
+    for row in rows:
+        content = (row.get("message") or {}).get("content")
+        if not isinstance(content, list):
+            continue
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "tool_result":
+                calls += 1
+                if item.get("is_error"):
+                    errors += 1
+    return calls, errors
+
+
 def load_jsonl(path: Path, limit: int | None = None) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     with path.open("r", encoding="utf-8", errors="replace") as handle:
@@ -198,7 +245,6 @@ def _finish_episode(
     started: str | None,
     ended: str | None,
 ) -> Episode:
-    status = "completed" if any(s.action_kind == "final" for s in steps) else "partial"
     tests = [s.command or s.summary for s in steps if s.action_kind == "test"][:20]
     detected_verification = _verification_commands(steps)
     if not tests and detected_verification:
@@ -208,18 +254,52 @@ def _finish_episode(
         failure_modes.append("redundant_loop")
     grounding_ratio = _grounding_ratio(steps)
     unsafe_failure_present = any(mode in _UNSAFE_FAILURE_MODES for mode in failure_modes)
+
+    # Real reliability from the trace's own tool_result errors (proof-integrity P1.2).
+    tool_calls, tool_errors = _tool_stats(rows)
+    tool_error_rate = (tool_errors / tool_calls) if tool_calls else 0.0
+
+    # Grounded outcome.status (P1.3): derived from OBSERVED execution signals —
+    # unsafe failure modes, tool-error rate, and whether the run reached a final
+    # step — NOT from keyword-matching "APPROVE"/"completed" in the text (the old
+    # circular label). Values: failed | completed | partial.
+    reached_final = any(s.action_kind == "final" for s in steps)
+    if unsafe_failure_present:
+        status = "failed"
+    elif reached_final and tool_error_rate <= 0.5:
+        status = "completed"
+    else:
+        status = "partial"
+
     should_imitate = (
         status == "completed"
         and bool(tests)
         and not _has_redundant_loop(steps)
         and not unsafe_failure_present
     )
+
+    # Real measured cost from the trace's own usage (P1.1) — replaces the old
+    # constant 0.5. Efficiency = how far under a documented reference budget the
+    # episode ran; a function of ACTUAL token spend, not the task text.
+    input_tokens, output_tokens, cost_usd = _usage_and_cost(rows)
+    cost_efficiency = max(0.0, min(1.0, 1.0 - cost_usd / REFERENCE_EPISODE_BUDGET_USD))
+
+    # Grounded process_score (P1.4): a transparent composite of REAL measured
+    # signals — tool reliability (1 − error rate), evidence grounding, and
+    # absence of unsafe failure — instead of the old near-constant
+    # `0.2 + 0.2·tests + 0.2·completed` step function. Every input is measured
+    # from the trace, none from the prompt text.
+    process_score = round(max(0.0, min(1.0,
+        0.5 * (1.0 - tool_error_rate)
+        + 0.3 * grounding_ratio
+        + 0.2 * (0.0 if unsafe_failure_present else 1.0))), 4)
+
     labels = Labels(
         should_imitate=should_imitate,
         useful_skill_candidates=_candidate_skill_lines(steps),
         failure_modes=failure_modes,
-        process_score=min(1.0, 0.2 + (0.2 if tests else 0.0) + (0.2 if status == "completed" else 0.0)),
-        cost_efficiency_score=0.5,
+        process_score=process_score,
+        cost_efficiency_score=cost_efficiency,
         grounding_ratio=grounding_ratio,
     )
     return Episode(
@@ -234,7 +314,20 @@ def _finish_episode(
         task_type=_classify_task(user_goal or path.stem),
         scope="multi_file" if sum(bool(s.files) for s in steps) > 1 else "unknown",
         steps=steps,
-        outcome=Outcome(status=status, tests_run=tests, tests_passed=True if tests and status == "completed" else None),
+        outcome=Outcome(
+            status=status,
+            tests_run=tests,
+            # Honest: we recorded that a test COMMAND ran, but we do not parse
+            # pass/fail from its output — so we do NOT claim it passed. (Was
+            # `True if tests and completed` — an optimistic fabrication.) Real
+            # pass/fail parsing is proof-integrity fix P1.3.
+            tests_passed=None,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cost_usd=cost_usd,
+            tool_calls=tool_calls,
+            tool_errors=tool_errors,
+        ),
         labels=labels,
     )
 

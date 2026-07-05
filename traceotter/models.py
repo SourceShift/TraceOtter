@@ -50,6 +50,14 @@ class Outcome:
     tests_passed: bool | None = None
     committed: bool | None = None
     residual_risk: list[str] = field(default_factory=list)
+    # Real measured cost — extracted from the trace's own `message.usage`, not
+    # a placeholder. These are FACTS about the episode (see proof-integrity-audit).
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: float = 0.0
+    # Real tool reliability — counted from `tool_result` blocks + `is_error`.
+    tool_calls: int = 0
+    tool_errors: int = 0
 
     def to_dict(self) -> JsonDict:
         return {
@@ -58,6 +66,11 @@ class Outcome:
             "testsPassed": self.tests_passed,
             "committed": self.committed,
             "residualRisk": self.residual_risk,
+            "inputTokens": self.input_tokens,
+            "outputTokens": self.output_tokens,
+            "costUsd": self.cost_usd,
+            "toolCalls": self.tool_calls,
+            "toolErrors": self.tool_errors,
         }
 
 

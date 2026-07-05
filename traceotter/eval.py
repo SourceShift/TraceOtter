@@ -170,15 +170,27 @@ def _missing_prediction_case(episode: Episode, expected_route: str) -> dict[str,
 
 
 def _expected_route(episode: Episode) -> str:
-    text = " ".join([episode.user_goal, episode.task_type, episode.scope, *[step.summary for step in episode.steps], *[step.command or "" for step in episode.steps]]).lower()
-    if "worktree" in text:
+    """Ground-truth route = the route the trajectory ACTUALLY took, derived from
+    the ACTIONS taken (shell commands + step kinds), NOT from keywords in the
+    task prompt.
+
+    The old label keyword-matched ``user_goal``/``task_type``/``scope`` — i.e. it
+    was a deterministic function of the prediction *input*, making route-accuracy
+    circular (a model just re-learns the keyword rule). Grounding in the executed
+    actions makes "predict the route from the task" a real, non-trivial task.
+    (proof-integrity-audit; still a weak metric on general sessions — retire it
+    if it never predicts anything held-out.)
+    """
+    commands = " ".join(step.command or "" for step in episode.steps).lower()
+    kinds = [step.action_kind for step in episode.steps]
+    if "worktree" in commands:
         return "worktree"
-    if "mini-ork" in text or "orchestration" in text or "swarm" in text:
+    if "mini-ork" in commands or "swarm" in commands or "orchestrat" in commands:
         return "orchestration"
-    if "ask" in text and ("context" in text or "clarification" in text):
-        return "ask_for_context"
-    if "review" in text or "docs" in text or "documentation" in text:
-        return "docs_or_review"
+    if not kinds or all(k in {"other", "message", "final"} for k in kinds):
+        return "ask_for_context"          # no concrete action was taken
+    if not any(k == "edit" for k in kinds) and any(k in {"read", "search"} for k in kinds):
+        return "docs_or_review"           # investigated/reviewed but never edited
     return "direct_edit"
 
 

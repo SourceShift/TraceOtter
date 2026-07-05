@@ -139,6 +139,12 @@ def normalize_public_record(row: dict[str, Any], source: str, path: Path, index:
             residual_risk=_string_list(outcome_data.get("residualRisk") or outcome_data.get("residual_risk")),
         ),
         labels=Labels(
+            # default=True is INTENTIONAL here: this loader normalizes PUBLIC
+            # CURATED datasets (ADP / Open-SWE, scope="public_dataset") which are
+            # vetted training data by construction — imitation-worthy unless a
+            # record explicitly says otherwise. (Reviewed under proof-integrity
+            # P1.6 and confirmed NOT the constant/circular bug class — the raw-
+            # trace adapter grounds should_imitate in real signals instead.)
             should_imitate=_first_optional_bool(labels_data, "shouldImitate", "should_imitate", default=True),
             useful_skill_candidates=_string_list(labels_data.get("usefulSkillCandidates") or labels_data.get("useful_skill_candidates")),
             failure_modes=_string_list(labels_data.get("failureModes") or labels_data.get("failure_modes")),
