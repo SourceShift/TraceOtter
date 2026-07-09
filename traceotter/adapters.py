@@ -237,6 +237,69 @@ def _file_ops(rows: list[dict[str, Any]]) -> tuple[list[str], list[str], bool | 
     return _uniq(written), _uniq(read), (True if committed else None)
 
 
+_EXIT_RE = re.compile(r"exited with code (\d+)")
+
+
+def _codex_tests_passed(rows: list[dict[str, Any]]) -> bool | None:
+    """Real test pass/fail for Codex: correlate a test `exec_command` with its
+    `function_call_output` exit code (0 = pass). Falls back to pytest signatures.
+    Codex results live in function_call_output, not Anthropic tool_result."""
+    test_call_ids: set[str] = set()
+    for row in rows:
+        p = row.get("payload") or {}
+        if p.get("type") == "function_call" and p.get("name") == "exec_command":
+            try:
+                cmd = json.loads(p.get("arguments") or "{}").get("cmd") or ""
+            except (ValueError, TypeError):
+                cmd = ""
+            if _TEST_CMD_RE.search(cmd) and p.get("call_id"):
+                test_call_ids.add(p["call_id"])
+    if not test_call_ids:
+        return None
+    any_pass = any_fail = False
+    for row in rows:
+        p = row.get("payload") or {}
+        if p.get("type") == "function_call_output" and p.get("call_id") in test_call_ids:
+            raw_out = p.get("output")
+            out = raw_out if isinstance(raw_out, str) else ""
+            m = _EXIT_RE.search(out)
+            if m:
+                if m.group(1) == "0":
+                    any_pass = True
+                else:
+                    any_fail = True
+            elif _TEST_FAIL_RE.search(out):
+                any_fail = True
+            elif _TEST_PASS_RE.search(out):
+                any_pass = True
+    if any_fail:
+        return False
+    if any_pass:
+        return True
+    return None
+
+
+def _codex_usage(rows: list[dict[str, Any]]) -> tuple[int, int, float]:
+    """Real tokens/cost for Codex from the cumulative `token_count` payload."""
+    best: dict[str, Any] | None = None
+    for row in rows:
+        p = row.get("payload") or {}
+        if p.get("type") == "token_count":
+            usage = ((p.get("info") or {}).get("total_token_usage")) or {}
+            if best is None or (usage.get("total_tokens") or 0) > (best.get("total_tokens") or 0):
+                best = usage
+    if not best:
+        return 0, 0, 0.0
+    in_tok = int(best.get("input_tokens") or 0)
+    out_tok = int(best.get("output_tokens") or 0)
+    cached = int(best.get("cached_input_tokens") or 0)
+    uncached = max(0, in_tok - cached)
+    cost = (uncached * _PRICE_PER_MTOK["input"]
+            + cached * _PRICE_PER_MTOK["cache_read"]
+            + out_tok * _PRICE_PER_MTOK["output"]) / 1_000_000.0
+    return in_tok, out_tok, round(cost, 6)
+
+
 def load_jsonl(path: Path, limit: int | None = None) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     with path.open("r", encoding="utf-8", errors="replace") as handle:
@@ -418,6 +481,11 @@ def _finish_episode(
     # Real file operations from tool_use blocks (the honest edit signal).
     files_written, files_read, committed = _file_ops(rows)
 
+    # Real test pass/fail — Anthropic tool_result first, then Codex exit codes.
+    tests_passed = _tests_passed(rows, bool(tests))
+    if tests_passed is None:
+        tests_passed = _codex_tests_passed(rows)
+
     # Grounded outcome.status (P1.3): derived from OBSERVED execution signals —
     # unsafe failure modes, tool-error rate, and whether the run reached a final
     # step — NOT from keyword-matching "APPROVE"/"completed" in the text (the old
@@ -441,6 +509,8 @@ def _finish_episode(
     # constant 0.5. Efficiency = how far under a documented reference budget the
     # episode ran; a function of ACTUAL token spend, not the task text.
     input_tokens, output_tokens, cost_usd = _usage_and_cost(rows)
+    if input_tokens == 0 and output_tokens == 0:
+        input_tokens, output_tokens, cost_usd = _codex_usage(rows)  # Codex token_count
     cost_efficiency = max(0.0, min(1.0, 1.0 - cost_usd / REFERENCE_EPISODE_BUDGET_USD))
 
     # Grounded process_score (P1.4): a transparent composite of REAL measured
@@ -479,7 +549,7 @@ def _finish_episode(
             # Real pass/fail parsed from the test-runner output in tool_results
             # (P1.3) — None when no test ran or the result is unreadable. No
             # longer the old `True if tests and completed` fabrication.
-            tests_passed=_tests_passed(rows, bool(tests)),
+            tests_passed=tests_passed,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             cost_usd=cost_usd,
