@@ -131,6 +131,112 @@ def _tool_stats(rows: list[dict[str, Any]]) -> tuple[int, int]:
     return calls, errors
 
 
+# --- Real tool_use extraction (proof-integrity: replaces text-keyword guessing
+# that produced phantom "edit" steps and never captured files_written). ---
+_WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit", "create_file", "str_replace_editor"}
+_READ_TOOLS = {"Read", "NotebookRead"}
+_SEARCH_TOOLS = {"Grep", "Glob", "LS", "WebFetch", "WebSearch"}
+_ORCH_TOOLS = {"Task", "Agent"}
+_TEST_CMD_RE = re.compile(r"pytest|vitest|pnpm test|npm test|jest|go test|cargo test|unittest", re.IGNORECASE)
+_COMMIT_RE = re.compile(r"\bgit\s+commit\b", re.IGNORECASE)
+
+
+def _tool_uses(msg: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """Real (tool_name, input) pairs from a message's tool_use content blocks."""
+    content = (msg or {}).get("content")
+    out: list[tuple[str, dict[str, Any]]] = []
+    if isinstance(content, list):
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "tool_use":
+                inp = item.get("input")
+                out.append((item.get("name") or "", inp if isinstance(inp, dict) else {}))
+    return out
+
+
+def _paths_from_input(inp: dict[str, Any]) -> list[str]:
+    paths: list[str] = []
+    for key in ("file_path", "notebook_path", "path"):
+        v = inp.get(key)
+        if isinstance(v, str) and v:
+            paths.append(v)
+    return paths
+
+
+def _kind_from_tool(name: str, inp: dict[str, Any]) -> str:
+    if name in _WRITE_TOOLS:
+        return "edit"
+    if name in _READ_TOOLS:
+        return "read"
+    if name in _SEARCH_TOOLS:
+        return "search"
+    if name in _ORCH_TOOLS:
+        return "orchestration"
+    if name == "Bash":
+        cmd = inp.get("command") if isinstance(inp.get("command"), str) else ""
+        return "test" if _TEST_CMD_RE.search(cmd or "") else "command"
+    if name == "TodoWrite":
+        return "plan"
+    return "other"
+
+
+def _uniq(xs: list[str]) -> list[str]:
+    seen: set[str] = set()
+    return [x for x in xs if not (x in seen or seen.add(x))]
+
+
+def _step_files(msg: dict[str, Any]) -> list[str]:
+    files: list[str] = []
+    for tool in _tool_uses(msg):
+        files.extend(_paths_from_input(tool[1]))
+    return _uniq(files)
+
+
+_PATCH_FILE_RE = re.compile(r"\*\*\* (?:Update|Add|Delete) File:\s*(.+)")
+
+
+def _file_ops(rows: list[dict[str, Any]]) -> tuple[list[str], list[str], bool | None]:
+    """Real file operations across the whole trace — the honest edit signal the
+    old adapter never captured. Handles BOTH formats:
+    - Claude sessions: Anthropic tool_use blocks (Write/Edit/Read/Bash).
+    - Codex sessions: `patch_apply_end` (changes dict) / `custom_tool_call`
+      apply_patch / `exec_command` shell — codex encodes edits as patches, not
+      tool_use, so they were invisible (0% edit rate) before this."""
+    written: list[str] = []
+    read: list[str] = []
+    committed = False
+    for row in rows:
+        # Claude / Anthropic tool_use
+        for name, inp in _tool_uses(row.get("message") or {}):
+            if name in _WRITE_TOOLS:
+                written.extend(_paths_from_input(inp))
+            elif name in _READ_TOOLS:
+                read.extend(_paths_from_input(inp))
+            elif name == "Bash":
+                cmd = inp.get("command") if isinstance(inp.get("command"), str) else ""
+                if cmd and _COMMIT_RE.search(cmd):
+                    committed = True
+        # Codex payload shapes
+        p = row.get("payload")
+        if isinstance(p, dict):
+            ptype = p.get("type")
+            if ptype == "patch_apply_end" and p.get("success"):
+                changes = p.get("changes")
+                if isinstance(changes, dict):
+                    written.extend(str(k) for k in changes)
+            elif ptype == "custom_tool_call" and p.get("name") == "apply_patch":
+                raw_input = p.get("input")
+                inp_text = raw_input if isinstance(raw_input, str) else ""
+                written.extend(m.group(1).strip() for m in _PATCH_FILE_RE.finditer(inp_text))
+            elif ptype == "function_call" and p.get("name") == "exec_command":
+                try:
+                    cmd = json.loads(p.get("arguments") or "{}").get("cmd") or ""
+                except (ValueError, TypeError):
+                    cmd = ""
+                if cmd and _COMMIT_RE.search(cmd):
+                    committed = True
+    return _uniq(written), _uniq(read), (True if committed else None)
+
+
 def load_jsonl(path: Path, limit: int | None = None) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     with path.open("r", encoding="utf-8", errors="replace") as handle:
@@ -213,6 +319,7 @@ def _parse_codex_jsonl(path: Path, rows: list[dict[str, Any]]) -> Episode:
                 action_kind=kind,
                 summary=redact_text(text.replace("\n", " "), 1200),
                 command=_extract_command(payload),
+                files=_step_files(payload),
                 grounded_in_evidence=kind in {"read", "search", "test", "edit"},
                 noisy=len(text) > 8000,
             )
@@ -231,11 +338,13 @@ def _parse_claude_jsonl(path: Path, rows: list[dict[str, Any]]) -> Episode:
         msg = row.get("message") or {}
         role = msg.get("role") or row.get("type", "event")
         text = _extract_text(msg) or _extract_text(row)
-        if not text:
+        # Keep tool_use-only messages (no prose) so real read/edit/test actions
+        # aren't dropped from the step trace (they were silently skipped before).
+        if not text and not _tool_uses(msg):
             continue
         if role == "user" and not user_goal:
             user_goal = redact_text(text, 1000)
-        kind = _step_kind(text, msg)
+        kind = _step_kind(text, msg, prose_tools=False)
         steps.append(
             Step(
                 index=len(steps),
@@ -243,6 +352,7 @@ def _parse_claude_jsonl(path: Path, rows: list[dict[str, Any]]) -> Episode:
                 action_kind=kind,
                 summary=redact_text(text.replace("\n", " "), 1200),
                 command=_extract_command(msg),
+                files=_step_files(msg),
                 grounded_in_evidence=kind in {"read", "search", "test", "edit"},
                 noisy=len(text) > 8000,
             )
@@ -304,6 +414,9 @@ def _finish_episode(
     # Real reliability from the trace's own tool_result errors (proof-integrity P1.2).
     tool_calls, tool_errors = _tool_stats(rows)
     tool_error_rate = (tool_errors / tool_calls) if tool_calls else 0.0
+
+    # Real file operations from tool_use blocks (the honest edit signal).
+    files_written, files_read, committed = _file_ops(rows)
 
     # Grounded outcome.status (P1.3): derived from OBSERVED execution signals —
     # unsafe failure modes, tool-error rate, and whether the run reached a final
@@ -372,6 +485,9 @@ def _finish_episode(
             cost_usd=cost_usd,
             tool_calls=tool_calls,
             tool_errors=tool_errors,
+            committed=committed,
+            files_written=files_written,
+            files_read=files_read,
         ),
         labels=labels,
     )
@@ -412,21 +528,32 @@ def _extract_command(payload: dict[str, Any]) -> str | None:
     return None
 
 
-def _step_kind(text: str, payload: dict[str, Any]) -> str:
-    low = text.lower()
+def _step_kind(text: str, payload: dict[str, Any], prose_tools: bool = True) -> str:
+    # tool_use is authoritative when present (Claude sessions). With no tool_use,
+    # `prose_tools` decides whether a tool action may be inferred from prose:
+    # Claude passes False (a pure-prose planner/reviewer message is NOT an edit —
+    # this killed the phantom "edit" steps); Codex sessions carry no tool_use
+    # blocks, so they keep the prose/command heuristic (True). "edit" is matched
+    # only on explicit patch markers, never the bare word "edit".
+    tus = _tool_uses(payload)
+    if tus:
+        name, inp = tus[0]
+        return _kind_from_tool(name, inp)
     command = _extract_command(payload)
-    probe = (command or low).lower()
-    if any(x in probe for x in ("pytest", "vitest", "pnpm test", "npm test", "go test", "cargo test")):
-        return "test"
-    if any(x in probe for x in ("apply_patch", "edit", "write_file", "*** begin patch")):
-        return "edit"
-    if any(x in probe for x in ("rg ", "grep ", "find ", "sed -n", "cat ")):
-        return "search"
+    probe = (command or (text if prose_tools else "")).lower()
+    if probe:
+        if _TEST_CMD_RE.search(probe):
+            return "test"
+        if "apply_patch" in probe or "*** begin patch" in probe or "write_file" in probe:
+            return "edit"
+        if any(x in probe for x in ("rg ", "grep ", "find ", "sed -n", "cat ")):
+            return "search"
+    low = text.lower()
     if low.startswith("final") or "<z-insight>" in low:
         return "final"
     if "plan" in low or "i’ll" in low or "i'm going to" in low:
         return "plan"
-    return "other"
+    return "message" if text else "other"
 
 
 def _is_verification_command(command: str) -> bool:

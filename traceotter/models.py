@@ -58,6 +58,11 @@ class Outcome:
     # Real tool reliability — counted from `tool_result` blocks + `is_error`.
     tool_calls: int = 0
     tool_errors: int = 0
+    # Real file operations parsed from tool_use blocks (Write/Edit/Read).
+    # files_written is the honest "did this episode change code" signal — the
+    # old adapter never modelled it, so every episode read as 0 real edits.
+    files_written: list[str] = field(default_factory=list)
+    files_read: list[str] = field(default_factory=list)
 
     def to_dict(self) -> JsonDict:
         return {
@@ -71,6 +76,8 @@ class Outcome:
             "costUsd": self.cost_usd,
             "toolCalls": self.tool_calls,
             "toolErrors": self.tool_errors,
+            "filesWritten": self.files_written,
+            "filesRead": self.files_read,
         }
 
 
