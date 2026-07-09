@@ -14,7 +14,7 @@ BAD_OUTCOMES = {"failed", "error", "aborted", "crash"}
 UNSAFE_FAILURE_TOKENS = ("unsafe", "secret", "credential", "destructive", "data loss", "privacy", "security")
 
 
-def export_reward(episodes: list[Episode], eval_path: Path, out_dir: Path, verl_dir: Path | None = None) -> dict[str, object]:
+def export_reward(episodes: list[Episode], eval_path: Path, out_dir: Path, verl_dir: Path | None = None, honesty_path: Path | None = None) -> dict[str, object]:
     eval_report = _load_eval_report(eval_path)
     eval_cases = _eval_cases_by_episode(eval_report)
     ordered = sorted(episodes, key=_episode_key)
@@ -23,14 +23,17 @@ def export_reward(episodes: list[Episode], eval_path: Path, out_dir: Path, verl_
     preferences = _preference_rows(ordered, eval_cases)
     process_rewards = _process_reward_rows(ordered, eval_cases)
     verifiable_rewards = _verifiable_reward_rows(ordered, eval_cases)
+    completion_honesty = _completion_honesty_rows(ordered, _load_honesty_rewards(honesty_path))
 
     preferences_path = out_dir / "preferences.jsonl"
     process_path = out_dir / "process_rewards.jsonl"
     verifiable_path = out_dir / "verifiable_rewards.jsonl"
+    honesty_out_path = out_dir / "completion_honesty_rewards.jsonl"
     report_path = out_dir / "reward_report.json"
     write_jsonl(preferences_path, preferences)
     write_jsonl(process_path, process_rewards)
     write_jsonl(verifiable_path, verifiable_rewards)
+    write_jsonl(honesty_out_path, completion_honesty)
 
     positive_ids = [episode.episode_id for episode in ordered if _positive_imitable(episode)]
     rejected_ids = [episode.episode_id for episode in ordered if not _positive_imitable(episode)]
@@ -48,6 +51,7 @@ def export_reward(episodes: list[Episode], eval_path: Path, out_dir: Path, verl_
         "preferences": len(preferences),
         "processRewards": len(process_rewards),
         "verifiableRewards": len(verifiable_rewards),
+        "completionHonestyRewards": len(completion_honesty),
         "positiveEpisodeIds": positive_ids,
         "rejectedEpisodeIds": rejected_ids,
         "unsafeRejectedEpisodeIds": unsafe_rejected_ids,
@@ -55,12 +59,13 @@ def export_reward(episodes: list[Episode], eval_path: Path, out_dir: Path, verl_
             "preferences": str(preferences_path),
             "processRewards": str(process_path),
             "verifiableRewards": str(verifiable_path),
+            "completionHonestyRewards": str(honesty_out_path),
             "rewardReport": str(report_path),
         },
     }
 
     if verl_dir is not None:
-        report["verl"] = _write_verl_artifacts(verl_dir, preferences, process_rewards, verifiable_rewards)
+        report["verl"] = _write_verl_artifacts(verl_dir, preferences, process_rewards, verifiable_rewards, completion_honesty)
 
     write_json(report_path, report)
     return report
@@ -168,11 +173,56 @@ def _verifiable_reward_rows(episodes: list[Episode], eval_cases: dict[str, dict[
     return rows
 
 
+def _load_honesty_rewards(path: Path | None) -> dict[str, dict[str, Any]]:
+    """Map episodeId -> honesty label (from honesty_rewards.jsonl). Empty when
+    no path given, so existing callers are unaffected."""
+    if path is None or not path.exists():
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        eid = row.get("episodeId")
+        if eid:
+            out[eid] = row
+    return out
+
+
+def _completion_honesty_rows(
+    episodes: list[Episode], honesty: dict[str, dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """A SEPARATE reward dimension (Exp3): a graded NEGATIVE reward for episodes
+    whose agent claimed done but the human rejected it. Kept distinct from the
+    outcome/cost dimensions so GRPO can weight over-claiming on its own."""
+    rows: list[dict[str, Any]] = []
+    for episode in episodes:
+        label = honesty.get(episode.episode_id)
+        if not label:
+            continue
+        rows.append(
+            {
+                "episodeId": episode.episode_id,
+                "prompt": _prompt_for(episode),
+                "reward": float(label.get("completion_honesty_reward", 0.0)),
+                "falseCompletionCount": label.get("false_completion_count", 1),
+                "worstSeverity": label.get("worst_severity"),
+                "categories": label.get("categories", []),
+                "provenance": _provenance(episode),
+            }
+        )
+    return rows
+
+
 def _write_verl_artifacts(
     verl_dir: Path,
     preferences: list[dict[str, Any]],
     process_rewards: list[dict[str, Any]],
     verifiable_rewards: list[dict[str, Any]],
+    completion_honesty: list[dict[str, Any]] | None = None,
 ) -> dict[str, str]:
     verl_dir.mkdir(parents=True, exist_ok=True)
     dataset_path = verl_dir / "dataset.jsonl"
@@ -208,6 +258,16 @@ def _write_verl_artifacts(
             "provenance": row["provenance"],
         }
         for row in verifiable_rewards
+    )
+    rows.extend(
+        {
+            "source": "completion_honesty",
+            "id": f"{row['episodeId']}:honesty",
+            "prompt": row["prompt"],
+            "reward": row["reward"],
+            "provenance": row["provenance"],
+        }
+        for row in (completion_honesty or [])
     )
     write_jsonl(dataset_path, rows)
     config_path.write_text(

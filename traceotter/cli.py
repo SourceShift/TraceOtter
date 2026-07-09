@@ -93,6 +93,7 @@ def main() -> int:
     p_reward.add_argument("--eval", required=True, type=Path)
     p_reward.add_argument("--out", required=True, type=Path)
     p_reward.add_argument("--verl", type=Path)
+    p_reward.add_argument("--honesty", type=Path, help="honesty_rewards.jsonl → adds a completion_honesty reward dimension")
 
     p_train = sub.add_parser("train", help="Validate and run LLaMA-Factory training")
     p_train.add_argument("--dataset", required=True, type=Path, help="Directory containing dataset_info.json, dataset JSON, and YAML config")
@@ -193,7 +194,7 @@ def main() -> int:
     if args.cmd == "export-reward":
         episodes = _episodes_from_jsonl(args.episodes)
         try:
-            result = export_reward(episodes, args.eval, args.out, args.verl)
+            result = export_reward(episodes, args.eval, args.out, args.verl, args.honesty)
         except (FileNotFoundError, ValueError) as exc:
             return _emit(args, {"ok": False, "error": str(exc)})
         return _emit(args, result)
