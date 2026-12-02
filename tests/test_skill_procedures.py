@@ -44,7 +44,8 @@ def test_a_recipe_skill_gives_the_node_order():
              _step(2, "test", actor="verifier")]
     [skill] = consolidate_skills([_ep("a", ["recipe:code-fix"], steps), _ep("b", ["recipe:code-fix"], steps)])
     assert skill.procedure[0] == "Route the task to the `code-fix` recipe."
-    assert "planner -> implementer -> verifier" in skill.procedure[1]
+    assert "`mini-ork run code-fix <kickoff.md>`" in skill.procedure[1]
+    assert any("planner -> implementer -> verifier" in line for line in skill.procedure)
 
 
 def test_the_cli_and_pipeline_agree_on_min_support(tmp_path):

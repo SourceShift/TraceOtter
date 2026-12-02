@@ -14,6 +14,7 @@ from .skills import consolidate_skills
 from .exporters import export_llamafactory
 from .eval import run_eval
 from .mix import run_mix
+from .mini_ork_export import MINI_ORK_URL
 from .onpolicy import DEFAULT_OUT_DIR, export_onpolicy
 from .reward import export_reward
 from .train import run_train
@@ -127,7 +128,9 @@ def main() -> int:
 
     args = parser.parse_args()
     if args.cmd == "doctor":
-        return _emit(args, {"ok": True, "package": "traceotter", "adapters": ["codex_jsonl", "claude_jsonl", "mini_ork_run"], "trainerExport": "llamafactory"})
+        return _emit(args, {"ok": True, "package": "traceotter", "adapters": ["codex_jsonl", "claude_jsonl", "mini_ork_export"], "trainerExport": "llamafactory",
+                                   "miniOrk": {"export": "mini-ork traceotter export --out <file>",
+                                               "flag": "--mini-ork-export <file>", "url": MINI_ORK_URL}})
     if args.cmd == "ingest":
         try:
             result = ingest(_roots_from_args(args), args.out, args.limit_files, args.max_events_per_file)

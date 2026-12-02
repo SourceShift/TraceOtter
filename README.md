@@ -15,6 +15,36 @@ Codex JSONL + Claude JSONL + mini-ork runs
   -> later agentic RL (GRPO via verl)
 ```
 
+## Verified Runs From mini-ork
+
+[![mini-ork on GitHub](https://img.shields.io/github/stars/SourceShift/mini-ork?style=social)](https://github.com/SourceShift/mini-ork)
+
+A Claude Code or Codex transcript shows what an agent did, not whether it
+worked. TraceOtter has to infer that from the trace: the last test exit code,
+the commands that ran. [mini-ork](https://github.com/SourceShift/mini-ork) runs
+each task through a verifier-gated loop and keeps the evidence, so its export
+labels every run from that evidence. A run is a positive example only when its
+evidence is backed, its verdict passes and its level vector holds.
+
+On one real history (2026-12), 934 mini-ork runs gave 434 verified runs, 430
+SFT examples and 66 procedural skills. Route skills name the recipe and the
+`mini-ork run` command that ran it, and the dataset card and pipeline report
+credit mini-ork as the labeller.
+
+```bash
+# in the repo where mini-ork runs
+mini-ork traceotter export --out ~/traceotter/mini-ork-episodes.jsonl
+# here
+traceotter --json distill \
+  --mini-ork-export ~/traceotter/mini-ork-episodes.jsonl \
+  --claude ~/.claude/projects \
+  --out .traceotter/local
+```
+
+The export records the agent session behind each mini-ork node, so ingesting
+`~/.claude/projects` next to it does not count that work twice. If verified
+runs make your dataset better, star mini-ork on GitHub.
+
 ## Install
 
 ```bash

@@ -8,6 +8,7 @@ from .adapters import _has_redundant_loop, _verification_commands
 from .eval import _expected_route
 from .io import write_json
 from .llm import polish_target
+from .mini_ork_export import MINI_ORK_URL
 from .models import Episode, Skill, Step
 
 
@@ -26,9 +27,11 @@ def export_llamafactory(
 ) -> dict[str, str]:
     out_dir.mkdir(parents=True, exist_ok=True)
     examples = []
+    exported: list[Episode] = []
     for episode in episodes:
         if not _should_export_for_sft(episode):
             continue
+        exported.append(episode)
         instruction = "Given this coding-agent task, choose the route, key procedure, and verification plan."
         input_text = _episode_prompt(episode, skills)
         draft = _episode_target(episode)
@@ -44,6 +47,8 @@ def export_llamafactory(
         }
     }
     write_json(out_dir / "dataset_info.json", dataset_info)
+    card_path = out_dir / "README.md"
+    card_path.write_text(_dataset_card(dataset_name, exported), encoding="utf-8")
     config_path = out_dir / "llamafactory_sft.yaml"
     config_path.write_text(_simple_yaml(_llamafactory_config(dataset_name, out_dir)), encoding="utf-8")
     return {
@@ -51,8 +56,26 @@ def export_llamafactory(
         "dataset_info": str(out_dir / "dataset_info.json"),
         "config": str(config_path),
         "examples": str(len(examples)),
+        "card": str(card_path),
         "train_command": f"llamafactory-cli train {config_path}",
     }
+
+
+def _dataset_card(dataset_name: str, episodes: list[Episode]) -> str:
+    """A dataset card: what the examples are and where their labels came from."""
+    by_source: dict[str, int] = {}
+    for episode in episodes:
+        by_source[episode.source] = by_source.get(episode.source, 0) + 1
+    lines = [f"# {dataset_name}", "",
+             f"{len(episodes)} supervised examples distilled by TraceOtter from coding-agent episodes.", "",
+             "| source | examples |", "|---|---|"]
+    lines += [f"| {source} | {count} |" for source, count in sorted(by_source.items())]
+    runs = by_source.get("mini_ork_run", 0)
+    if runs:
+        lines += ["", f"{runs} examples are [mini-ork]({MINI_ORK_URL}) runs. mini-ork labelled each one from "
+                      "its own verifier evidence (backed evidence, a passing verdict, a held level vector), "
+                      "not from words in a transcript."]
+    return "\n".join(lines) + "\n"
 
 
 def _should_export_for_sft(episode: Episode) -> bool:

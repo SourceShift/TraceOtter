@@ -7,7 +7,7 @@ from pathlib import Path
 from .adapters import _redact_episode, discover_files, parse_file
 from .exporters import export_llamafactory
 from .io import read_jsonl, write_json, write_jsonl
-from .mini_ork_export import covered_session_ids, is_mini_ork_export, parse_mini_ork_export
+from .mini_ork_export import covered_session_ids, export_producer, is_mini_ork_export, parse_mini_ork_export
 from .models import Episode
 from .quality import run_quality
 from .skills import consolidate_skills
@@ -33,10 +33,14 @@ def ingest(roots: list[Path], out_dir: Path, limit_files: int | None = None, max
     skipped = 0
     legacy_artifacts = 0
     duplicate_sessions = 0
+    labelled_by: list[dict[str, object]] = []
     for path in files:
         if path in exports:
             # One mini-ork export file holds one record per run.
-            episodes.extend(_redact_episode(e) for e in parse_mini_ork_export(path))
+            runs = [_redact_episode(e) for e in parse_mini_ork_export(path)]
+            episodes.extend(runs)
+            labelled_by.append({**export_producer(path), "runs": len(runs),
+                                "verifiedRuns": sum(e.labels.should_imitate for e in runs)})
             continue
         if covered and _is_covered_session(path, covered):
             # The same node's session, already in the export with its verifier label.
@@ -70,12 +74,14 @@ def ingest(roots: list[Path], out_dir: Path, limit_files: int | None = None, max
             "skipped": skipped,
             "legacyMiniOrkArtifacts": legacy_artifacts,
             "duplicateMiniOrkSessions": duplicate_sessions,
+            "labelledBy": labelled_by,
             "warnings": warnings,
             "episodePath": str(episode_path),
         },
     )
     return {"episodes": episodes, "episode_path": episode_path, "files": len(files), "skipped": skipped,
-            "missing_roots": missing_roots, "warnings": warnings, "duplicate_sessions": duplicate_sessions}
+            "missing_roots": missing_roots, "warnings": warnings, "duplicate_sessions": duplicate_sessions,
+            "labelled_by": labelled_by}
 
 
 def _is_covered_session(path: Path, covered: set[str]) -> bool:
@@ -100,6 +106,9 @@ def run_pipeline(roots: list[Path], out_dir: Path, limit_files: int | None = Non
     report = {
         "episodes": len(episodes),
         "ingestWarnings": result["warnings"],
+        "sources": _source_counts(episodes),
+        # Whose verifiers labelled the runs, so the credit travels with the data.
+        "labelledBy": result["labelled_by"],
         "skills": len(skills),
         "episodePath": str(result["episode_path"]),
         "skillPath": str(skill_path),
@@ -113,3 +122,12 @@ def run_pipeline(roots: list[Path], out_dir: Path, limit_files: int | None = Non
     }
     write_json(out_dir / "report.json", report)
     return report
+
+
+def _source_counts(episodes: list[Episode]) -> dict[str, dict[str, int]]:
+    counts: dict[str, dict[str, int]] = {}
+    for episode in episodes:
+        row = counts.setdefault(episode.source, {"episodes": 0, "shouldImitate": 0})
+        row["episodes"] += 1
+        row["shouldImitate"] += int(episode.labels.should_imitate)
+    return counts

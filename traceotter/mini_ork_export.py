@@ -28,6 +28,7 @@ from .adapters import (
 from .models import Episode, Labels, Outcome, Step
 
 EXPORT_SCHEMA = "mini-ork.episodes/v1"
+MINI_ORK_URL = "https://github.com/SourceShift/mini-ork"
 
 # mini-ork task classes that are implementation work under TraceOtter's names.
 _TASK_TYPES = {"code_fix": "code_fix", "framework_edit": "implementation", "bug_fix": "bug_fix"}
@@ -59,6 +60,19 @@ def _records(path: Path):
                 record = json.loads(line)
                 if record.get("schema") == EXPORT_SCHEMA and record.get("run_id"):
                     yield record
+
+
+def export_producer(path: Path) -> dict[str, Any]:
+    """Who labelled an export: the manifest's ``producer`` when it has one."""
+    producer: dict[str, Any] = {"name": "mini-ork", "version": None, "url": MINI_ORK_URL}
+    try:
+        manifest = json.loads(Path(str(path) + ".manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return producer
+    declared = manifest.get("producer") if isinstance(manifest, dict) else None
+    if isinstance(declared, dict) and declared.get("name") == "mini-ork":
+        producer["version"] = declared.get("version")
+    return producer
 
 
 def covered_session_ids(paths: list[Path]) -> set[str]:

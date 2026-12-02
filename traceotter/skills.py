@@ -122,7 +122,9 @@ def _procedure_for(category: str, title: str, episodes: list[Episode]) -> list[s
             "Run the focused test or static check.")
         return [run, "Record exact command, result, and any skipped checks."]
     if category == "route":
-        steps = [f"Route the task to the `{title.split(':', 1)[1]}` recipe."]
+        recipe = title.split(":", 1)[1]
+        steps = [f"Route the task to the `{recipe}` recipe.",
+                 f"Run it with mini-ork: `mini-ork run {recipe} <kickoff.md>`."]
         order = _commonest_actor_order(episodes)
         if order:
             steps.append("Its runs went " + " -> ".join(order) + ".")
