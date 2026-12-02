@@ -573,6 +573,18 @@ def _parse_codex_items(path: Path, rows: list[dict[str, Any]], items: list[dict[
                            rows[0].get("timestamp"), rows[-1].get("timestamp"))
 
 
+# Harness wrappers injected as "user" turns. They are not the task.
+_PREAMBLE_RE = re.compile(
+    r"^\s*(?:<(?:local-command-caveat|command-name|command-message|command-args|local-command-stdout"
+    r"|system-reminder|environment_context|user_instructions)>|Caveat: The messages below"
+    r"|# AGENTS\.md instructions)")
+
+
+def _is_goal_text(text: str, row: dict[str, Any]) -> bool:
+    """True for a user turn that states the task (not meta, not a wrapper)."""
+    return bool(text.strip()) and not row.get("isMeta") and not _PREAMBLE_RE.match(text)
+
+
 def _parse_codex_jsonl(path: Path, rows: list[dict[str, Any]]) -> Episode:
     items = _codex_items(rows)
     if items:
@@ -590,7 +602,7 @@ def _parse_codex_jsonl(path: Path, rows: list[dict[str, Any]]) -> Episode:
         if not text:
             continue
         role = payload.get("role") or payload.get("type") or row.get("type", "event")
-        if role == "user" and not user_goal:
+        if role == "user" and not user_goal and _is_goal_text(text, row):
             user_goal = redact_text(text, 1000)
         kind = _step_kind(text, payload)
         steps.append(
@@ -623,7 +635,7 @@ def _parse_claude_jsonl(path: Path, rows: list[dict[str, Any]]) -> Episode:
         # aren't dropped from the step trace (they were silently skipped before).
         if not text and not _tool_uses(msg):
             continue
-        if role == "user" and not user_goal:
+        if role == "user" and not user_goal and _is_goal_text(text, row):
             user_goal = redact_text(text, 1000)
         kind = _step_kind(text, msg, prose_tools=False)
         steps.append(
