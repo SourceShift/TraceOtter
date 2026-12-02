@@ -1,7 +1,7 @@
 # TraceOtter improvements — 2026-12 review
 
 A code review of TraceOtter alongside the new mini-ork integration (`mini-ork.episodes/v1`).
-Line numbers are as of `5f5416f`.
+Line numbers are as of `5f5416f`. Updated 2026-12-02 after the P1/P2 fixes.
 
 ## Done
 
@@ -17,65 +17,35 @@ Line numbers are as of `5f5416f`.
 | Reloading `episodes.jsonl` keeps cost, tokens, tool counts, files and grounding (`Episode.from_dict`) | `0a4761f` |
 | mini-ork runs come from the `mini-ork.episodes/v1` export (`--mini-ork-export`). Labels come from mini-ork's verifier evidence, and episode IDs hash the run id | `2288691` |
 | Discovery skips copied repos (`*-work/`), `node_modules`, `.git`, `.venv`, `__pycache__` | `2288691` |
+| Codex format drift: `item_completed` items (CommandExecution, UserMessage, AgentMessage) become steps with real exit codes, written files and commits; failure modes come from exit codes and errored results, not words in prose; status reflects how a session ended (P1 #1) | `5456448` |
+| The goal skips injected preambles (`<local-command-caveat>`, `AGENTS.md` dumps) (P1 #2) | `6a5dc1c` |
+| Cost: a cost the trace reports wins; otherwise a per-model price table (P1 #3) | `2523a73` |
+| `--max-events-per-file` keeps the head and the tail; `--limit-files` applies per root (P1 #4, #5) | `df782c7` |
+| The `--mini-ork <runs dir>` scraper is deprecated: never imitated, counted and warned about in the manifest (P1 #6) | `f79ea43` |
+| Episode ids hash the session id + file name, else the resolved path (P1 #7) | `44d4d77` |
+| mini-ork nodes without transcripts become steps; the SFT gate lets mini-ork's label decide; skills mined from export episodes. Full export: SFT 430 of 434 verified runs (was 172), skills 66 (was 0) (P1 #8, #9) | `253ca5a`, `5e1ed30` |
+| `grep 'pytest'`, `echo "make lint"` and `git log -- tests/` are no longer test steps | `25456ef` |
+| Teacher command split with `shlex`, prompt on stdin; only accepted output is cached (P2 #10, #11) | `6777446` |
+| llm cache and onpolicy output default to `$TRACEOTTER_STATE_DIR` / `~/.traceotter`; train runs go to `<dataset>/runs`; eval history is idempotent; no git means no commit, not a crash (P2 #12 partly, #13) | `b00608c` |
+| No chat or same-kind n-gram skills; procedures come from the supporting episodes; `--min-support` defaults to 2 everywhere (P2 #14) | `5e1ed30` |
+| `[llamafactory]`, `[trl]`, `[verl]` extras (P2 #15) | `03165a3` |
+| Roadmap status and the eval example; the untracked `CLAUDE.md` refreshed locally (P2 #16) | `07ff135` |
+| ruff F841 (P2 #17) | `98d14d7` |
 
-## Open — data quality (P1)
+## Open
 
-1. **Codex format drift** — `adapters.py` `_file_ops`, `_codex_tests_passed`, `_parse_codex_jsonl`.
-   - Current Codex sessions call tools as `custom_tool_call` named `exec`, with list-shaped
-     outputs and no `exited with code N`.
-   - A 2026-11-26 session parses to 244 steps with 0 commands, 0 files written and
-     `testsPassed: None`.
-   - Payloads without text are dropped, so function calls never become steps.
-2. **The goal is the injected preamble** — `_parse_claude_jsonl` / `_parse_codex_jsonl` take
-   the first user message, which is often `<local-command-caveat>`, an `AGENTS.md` dump or a
-   recipe prompt. Skip known preambles and take the first real task message.
-3. **One price for every model** — `_PRICE_PER_MTOK` applies Sonnet prices to all models.
-   Prefer a cost the trace reports (`result.total_cost_usd`, mini-ork's `llm_calls`), and use a
-   per-model table only as a fallback.
-4. **`--max-events-per-file` keeps the head** — `load_jsonl` drops the end of a session, so the
-   final step and the late usage blocks are lost, and episodes lean towards `partial`. Keep the
-   head and the tail instead.
-5. **`--limit-files` starves later sources** — `pipeline.ingest` slices one sorted list, so a
-   large Claude history means Codex and mini-ork files are never read. Apply the limit per root.
-6. **The legacy `--mini-ork <runs dir>` scraper** — `_parse_mini_ork_artifact` still makes
-   keyword-labelled one-step episodes. Now that the export exists, deprecate it, with a warning
-   in the manifest when it runs.
-7. **Path-based episode IDs for Claude and Codex** — `_episode_id` hashes the unresolved path,
-   so `/Users/x/ps/...` and `/Volumes/.../ps/...` give different IDs for the same file. Resolve
-   the path first, or hash the session id when there is one.
-8. **The SFT gate drops most verified mini-ork runs** — `exporters._should_export_for_sft`.
-   - The first full mini-ork export (577 runs, secure tier) produced 341 `shouldImitate`
-     episodes but only 87 SFT examples.
-   - The gate's task-type and quality filters were written for transcript-derived labels.
-   - A `mini_ork_run` episode's label is already verifier-backed, so decide per source what the
-     gate should still require.
-9. **No skills from mini-ork episodes** — `skills.consolidate_skills` mines
-   `labels.usefulSkillCandidates`, which `mini_ork_export.episode_from_record` leaves empty, so the
-   same run mined 0 skills. Derive candidates from the run's verified step sequence, or from the
-   recipe and node types.
-
-## Open — robustness (P2)
-
-10. `llm.py` `_run_teacher`:
-   - `--teacher "claude -p"` fails, because the whole string is used as one executable;
-   - the prompt goes in argv, so it can exceed size limits.
-   Split the command with `shlex` and pass the prompt on stdin.
-11. `llm.py` caching stores an error or a rejected output as the draft, so one transient failure
-   pins that target for good. Cache only accepted output.
-12. Default output dirs are relative to the current directory (`llm.py`, `train.py`,
-    `onpolicy.py`, and the export config's `output_dir`), so outputs land wherever the caller
-    happens to be.
-13. `eval.py` appends to the regression history on every run, so it is not idempotent, and
-    `train.py` crashes when `git` is missing.
-14. Skills are n-gram titles ("edit+edit") with three template procedures, and the pipeline
-    (`min_support=2`) and CLI (`1`) defaults disagree.
-15. Packaging: no extras for `trl` / `verl` / `llamafactory`, which `onpolicy.py`, `reward.py`
-    and `train.py` target, and `traceotter.egg-info/SOURCES.txt` is stale.
-16. Docs:
-    - `docs/roadmap/README.md` marks M1–M8 planned, though they are implemented;
-    - the untracked `CLAUDE.md` lists 6 of the 14 subcommands;
-    - the roadmap's `eval` example omits the required `--predictions`.
-17. `tests/test_traceotter.py:261` assigns an unused variable (lint F841).
+1. **The export config's `output_dir` is still relative** (`saves/traceotter-qwen3-4b-lora` in
+   `exporters._llamafactory_config`), so LLaMA-Factory writes the adapter wherever it is launched.
+   Anchoring it to the dataset dir changes three existing test assertions that pin the literal;
+   that needs a decision before it changes.
+2. **mini-ork work can be counted twice.** mini-ork's Claude lanes also leave session files
+   under `~/.claude/projects`, so ingesting that root next to the export adds each node's work
+   again as a `claude_jsonl` episode. Skip Claude sessions whose cwd is a mini-ork run or
+   worktree dir when an export is also ingested, or match on session ids if the export
+   carries them.
+3. **Probe recipes appear as route skills** (`recipe:code-fix__probe_19631_0`). These are real
+   records of mini-ork's probe runs; decide on the mini-ork side whether the export should
+   mark or omit probe runs.
 
 ## Integration with mini-ork
 
