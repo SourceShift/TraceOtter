@@ -54,7 +54,7 @@ Export OPD prompts and config (no GPU work):
 ```bash
 traceotter --json distill-onpolicy \
   --episodes .traceotter/local/episodes.jsonl \
-  --student saves/traceotter-qwen3-4b-lora \
+  --student .traceotter/local/llamafactory/saves/traceotter-qwen3-4b-lora \
   --teacher Qwen/Qwen3-Coder-Next \
   --out .traceotter/onpolicy \
   --dry-run
@@ -65,7 +65,7 @@ Emit a TRL-ready on-policy distillation run:
 ```bash
 traceotter --json distill-onpolicy \
   --episodes .traceotter/local/episodes.jsonl \
-  --student saves/traceotter-qwen3-4b-lora \
+  --student .traceotter/local/llamafactory/saves/traceotter-qwen3-4b-lora \
   --teacher Qwen/Qwen3-Coder-Next \
   --out .traceotter/onpolicy
 ```

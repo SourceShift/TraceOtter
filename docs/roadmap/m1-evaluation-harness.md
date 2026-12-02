@@ -31,7 +31,7 @@ Later:
 ```bash
 traceotter --json eval \
   --episodes .traceotter/local/episodes.jsonl \
-  --model saves/traceotter-qwen3-4b-lora \
+  --model .traceotter/local/llamafactory/saves/traceotter-qwen3-4b-lora \
   --out .traceotter/eval
 ```
 

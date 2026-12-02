@@ -45,7 +45,7 @@ def export_llamafactory(
     }
     write_json(out_dir / "dataset_info.json", dataset_info)
     config_path = out_dir / "llamafactory_sft.yaml"
-    config_path.write_text(_simple_yaml(_llamafactory_config(dataset_name)), encoding="utf-8")
+    config_path.write_text(_simple_yaml(_llamafactory_config(dataset_name, out_dir)), encoding="utf-8")
     return {
         "dataset": str(data_path),
         "dataset_info": str(out_dir / "dataset_info.json"),
@@ -184,17 +184,21 @@ def _target_verification(episode: Episode) -> str:
     return "- verification not recorded"
 
 
-def _llamafactory_config(dataset_name: str) -> dict[str, object]:
+def _llamafactory_config(dataset_name: str, out_dir: Path) -> dict[str, object]:
+    # Absolute, so llamafactory-cli finds the dataset and writes the adapter
+    # beside it from any cwd; LLaMA-Factory's own default dataset_dir is ./data.
+    root = out_dir.resolve()
     return {
         "stage": "sft",
         "do_train": True,
         "model_name_or_path": "Qwen/Qwen3-4B-Instruct-2507",
         "dataset": dataset_name,
+        "dataset_dir": str(root),
         "template": "qwen3_nothink",
         "trust_remote_code": True,
         "finetuning_type": "lora",
         "lora_target": "all",
-        "output_dir": "saves/traceotter-qwen3-4b-lora",
+        "output_dir": str(root / "saves" / "traceotter-qwen3-4b-lora"),
         "per_device_train_batch_size": 2,
         "gradient_accumulation_steps": 8,
         "learning_rate": 0.0002,

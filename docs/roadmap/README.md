@@ -83,7 +83,7 @@ traceotter --json eval --episodes .traceotter/local/episodes.jsonl \
   --predictions .traceotter/predictions.jsonl --out .traceotter/eval
 traceotter --json train --dataset .traceotter/local/llamafactory
 traceotter --json distill-onpolicy --episodes .traceotter/local/episodes.jsonl \
-  --student saves/traceotter-qwen3-4b-lora --teacher Qwen/Qwen3-Coder-Next \
+  --student .traceotter/local/llamafactory/saves/traceotter-qwen3-4b-lora --teacher Qwen/Qwen3-Coder-Next \
   --out .traceotter/onpolicy --dry-run
 ```
 
