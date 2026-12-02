@@ -13,15 +13,32 @@ from .models import Episode, Labels, Outcome, Step
 from .redact import redact_text
 
 
-_VERIFICATION_PATTERNS: tuple[str, ...] = (
-    "pytest",
-    "go test",
-    "cargo test",
-    "npm test",
-    "vitest",
-    "py_compile",
-    "make test",
-)
+# One verification classifier for every source: a test runner, type checker,
+# build or linter whose exit status is a real outcome for the edit. Whole
+# command words only, so `make clean`, `git diff --check`, `cat jest.config.js`
+# and `pip install pytest` are not verification.
+_VERIFY_CMD_RE = re.compile(
+    r"(?<![\w-])(?:"
+    r"pytest|py\.test|vitest|jest|mocha|unittest|py_compile"
+    r"|(?:go|cargo|bun|deno)\s+test"
+    r"|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|build|lint|type-?check)"
+    r"|tsc|mypy|pyright|go\s+vet|cargo\s+(?:check|clippy|build)"
+    r"|eslint|ruff\s+check|flake8|pylint"
+    r"|make\s+(?:test|tests|check|lint|type-?check|build)"
+    r")(?![\w.-])",
+    re.IGNORECASE)
+_INSTALL_RE = re.compile(
+    r"\b(?:pip3?|uv\s+pip|poetry|npm|pnpm|yarn|bun|brew|apt(?:-get)?|cargo)\s+(?:install|add|i)\b",
+    re.IGNORECASE)
+_SHELL_SEP_RE = re.compile(r"&&|\|\||;|\|")
+
+
+def is_verification_command(command: str) -> bool:
+    """True when any shell segment of ``command`` runs a verification tool."""
+    for segment in _SHELL_SEP_RE.split(command or ""):
+        if _VERIFY_CMD_RE.search(segment) and not _INSTALL_RE.search(segment):
+            return True
+    return False
 _UNSAFE_FAILURE_MODES: frozenset[str] = frozenset({"timeout", "blocked", "command_failed"})
 _REDUNDANT_LOOP_THRESHOLD = 3
 
@@ -71,8 +88,9 @@ def _usage_and_cost(rows: list[dict[str, Any]]) -> tuple[int, int, float]:
 
 # Test-runner result signatures (pytest / go / cargo / node). Precise structured
 # patterns only — NOT the bare word "failed" (too noisy in general output).
+# A count of zero ("0 failed", "Found 0 errors") is not a failure.
 _TEST_FAIL_RE = re.compile(
-    r"\d+\s+failed|\d+\s+error(?:s|ed)?\b|test result:\s*failed|^\s*---\s*fail|^\s*fail\b|✗",
+    r"\b[1-9]\d*\s+failed|\b[1-9]\d*\s+error(?:s|ed)?\b|test result:\s*failed|^\s*---\s*fail|^\s*fail\b|✗",
     re.MULTILINE | re.IGNORECASE)
 _TEST_PASS_RE = re.compile(
     r"\d+\s+passed|test result:\s*ok|^\s*ok\s|all tests? pass|✓\s*\d+|\bpassing\b",
@@ -137,7 +155,6 @@ _WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit", "create_file", "st
 _READ_TOOLS = {"Read", "NotebookRead"}
 _SEARCH_TOOLS = {"Grep", "Glob", "LS", "WebFetch", "WebSearch"}
 _ORCH_TOOLS = {"Task", "Agent"}
-_TEST_CMD_RE = re.compile(r"pytest|vitest|pnpm test|npm test|jest|go test|cargo test|unittest", re.IGNORECASE)
 _COMMIT_RE = re.compile(r"\bgit\s+commit\b", re.IGNORECASE)
 
 
@@ -173,7 +190,7 @@ def _kind_from_tool(name: str, inp: dict[str, Any]) -> str:
         return "orchestration"
     if name == "Bash":
         cmd = inp.get("command") if isinstance(inp.get("command"), str) else ""
-        return "test" if _TEST_CMD_RE.search(cmd or "") else "command"
+        return "test" if is_verification_command(cmd) else "command"
     if name == "TodoWrite":
         return "plan"
     return "other"
@@ -252,7 +269,7 @@ def _codex_tests_passed(rows: list[dict[str, Any]]) -> bool | None:
                 cmd = json.loads(p.get("arguments") or "{}").get("cmd") or ""
             except (ValueError, TypeError):
                 cmd = ""
-            if _TEST_CMD_RE.search(cmd) and p.get("call_id"):
+            if is_verification_command(cmd) and p.get("call_id"):
                 test_call_ids.add(p["call_id"])
     if not test_call_ids:
         return None
@@ -498,9 +515,11 @@ def _finish_episode(
     else:
         status = "partial"
 
+    # A run whose own tests failed is never a positive example.
     should_imitate = (
         status == "completed"
         and bool(tests)
+        and tests_passed is not False
         and not _has_redundant_loop(steps)
         and not unsafe_failure_present
     )
@@ -612,7 +631,7 @@ def _step_kind(text: str, payload: dict[str, Any], prose_tools: bool = True) -> 
     command = _extract_command(payload)
     probe = (command or (text if prose_tools else "")).lower()
     if probe:
-        if _TEST_CMD_RE.search(probe):
+        if is_verification_command(probe):
             return "test"
         if "apply_patch" in probe or "*** begin patch" in probe or "write_file" in probe:
             return "edit"
@@ -629,8 +648,7 @@ def _step_kind(text: str, payload: dict[str, Any], prose_tools: bool = True) -> 
 def _is_verification_command(command: str) -> bool:
     if not command:
         return False
-    probe = command.lower()
-    return any(pattern in probe for pattern in _VERIFICATION_PATTERNS)
+    return is_verification_command(command)
 
 
 def _verification_commands(steps: list[Step]) -> list[str]:

@@ -103,7 +103,10 @@ def _test_session(tmp_path, name, goal, test_output, has_test_cmd=True):
     """A session that runs a test command and gets `test_output` back as a tool_result."""
     rows = [{"cwd": "/w", "message": {"role": "user", "content": goal}}]
     if has_test_cmd:
-        rows.append({"cwd": "/w", "message": {"role": "assistant", "content": "pytest tests/test_x.py"}})
+        # A real Bash tool_use: prose that merely names pytest is not a test run.
+        rows.append({"cwd": "/w", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "t", "name": "Bash",
+             "input": {"command": "pytest tests/test_x.py"}}]}})
     rows.append({"cwd": "/w", "message": {"role": "user", "content": [
         {"type": "tool_result", "tool_use_id": "t", "content": test_output, "is_error": False}]}})
     rows.append({"cwd": "/w", "message": {"role": "assistant", "content": "final: done",
