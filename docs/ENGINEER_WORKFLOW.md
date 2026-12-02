@@ -35,7 +35,7 @@ For known local sources:
 traceotter --json distill \
   --codex $HOME/.codex/sessions \
   --claude $HOME/.claude/projects \
-  --mini-ork $HOME/ps/mini-ork/.mini-ork/runs \
+  --mini-ork-export .traceotter/mini-ork-episodes.jsonl \
   --out .traceotter/local \
   --limit-files 1000
 ```
@@ -94,7 +94,7 @@ Only after those gates are stable should TraceOtter add on-policy distillation
 traceotter --json distill \
   --codex $HOME/.codex/sessions \
   --claude $HOME/.claude/projects \
-  --mini-ork $HOME/ps/mini-ork/.mini-ork/runs \
+  --mini-ork-export .traceotter/mini-ork-episodes.jsonl \
   --out .traceotter/run-$(date +%Y%m%d) \
   --limit-files 5000
 ```

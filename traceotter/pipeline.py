@@ -29,6 +29,7 @@ def ingest(roots: list[Path], out_dir: Path, limit_files: int | None = None, max
     files = sorted(set(files))
     episodes: list[Episode] = []
     skipped = 0
+    legacy_artifacts = 0
     for path in files:
         if is_mini_ork_export(path):
             # One mini-ork export file holds one record per run.
@@ -38,7 +39,16 @@ def ingest(roots: list[Path], out_dir: Path, limit_files: int | None = None, max
         if episode is None:
             skipped += 1
             continue
+        if path.suffix != ".jsonl":
+            legacy_artifacts += 1
         episodes.append(episode)
+    warnings: list[str] = []
+    if legacy_artifacts:
+        warnings.append(
+            f"{legacy_artifacts} mini-ork run file(s) were scraped by the deprecated --mini-ork path. "
+            "Their labels are keywords, not verifier evidence, so they are never imitated. "
+            "Export runs with `mini-ork traceotter export` and pass the file to --mini-ork-export."
+        )
 
     out_dir.mkdir(parents=True, exist_ok=True)
     episode_path = out_dir / "episodes.jsonl"
@@ -51,10 +61,13 @@ def ingest(roots: list[Path], out_dir: Path, limit_files: int | None = None, max
             "filesDiscovered": len(files),
             "episodesWritten": len(episodes),
             "skipped": skipped,
+            "legacyMiniOrkArtifacts": legacy_artifacts,
+            "warnings": warnings,
             "episodePath": str(episode_path),
         },
     )
-    return {"episodes": episodes, "episode_path": episode_path, "files": len(files), "skipped": skipped, "missing_roots": missing_roots}
+    return {"episodes": episodes, "episode_path": episode_path, "files": len(files), "skipped": skipped,
+            "missing_roots": missing_roots, "warnings": warnings}
 
 
 def run_pipeline(roots: list[Path], out_dir: Path, limit_files: int | None = None, max_events_per_file: int | None = None) -> dict[str, object]:
@@ -71,6 +84,7 @@ def run_pipeline(roots: list[Path], out_dir: Path, limit_files: int | None = Non
     lf = export_llamafactory(export_episodes, skills, out_dir / "llamafactory")
     report = {
         "episodes": len(episodes),
+        "ingestWarnings": result["warnings"],
         "skills": len(skills),
         "episodePath": str(result["episode_path"]),
         "skillPath": str(skill_path),

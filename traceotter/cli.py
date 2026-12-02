@@ -135,7 +135,7 @@ def main() -> int:
             return _emit(args, {"ok": False, "error": str(exc)})
         episodes = result["episodes"]
         assert isinstance(episodes, list)
-        return _emit(args, {"ok": True, "episodes": len(episodes), "files": result["files"], "skipped": result["skipped"], "missingRoots": result["missing_roots"], "episodePath": str(result["episode_path"])})
+        return _emit(args, {"ok": True, "episodes": len(episodes), "files": result["files"], "skipped": result["skipped"], "missingRoots": result["missing_roots"], "warnings": result["warnings"], "episodePath": str(result["episode_path"])})
     if args.cmd == "consolidate":
         episodes = _episodes_from_jsonl(args.episodes)
         skills = consolidate_skills(episodes, min_support=args.min_support)
@@ -230,7 +230,7 @@ def _add_roots(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--jsonl", action="append", type=Path, default=[], help="Generic JSONL history root or file")
     parser.add_argument("--codex", action="append", type=Path, default=[], help="Codex session root or JSONL file")
     parser.add_argument("--claude", action="append", type=Path, default=[], help="Claude project root or JSONL file")
-    parser.add_argument("--mini-ork", action="append", type=Path, default=[], help="mini-ork run root or artifact file")
+    parser.add_argument("--mini-ork", action="append", type=Path, default=[], help="DEPRECATED: scrapes mini-ork run files with keyword labels; use --mini-ork-export")
     parser.add_argument("--mini-ork-export", action="append", type=Path, default=[], help="mini-ork.episodes/v1 export file (mini-ork traceotter export)")
 
 

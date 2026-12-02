@@ -62,11 +62,16 @@ traceotter --json distill \
 
 TraceOtter also has source-specific adapters:
 
+mini-ork runs come from mini-ork's own export, which labels each run from its
+verifier evidence. Write it first with `mini-ork traceotter export --out <file>`
+(in the mini-ork repo). The old `--mini-ork <runs dir>` scraper is deprecated: its
+episodes are never imitated and the manifest warns when it runs.
+
 ```bash
 traceotter --json pipeline \
   --codex $HOME/.codex/sessions \
   --claude $HOME/.claude/projects \
-  --mini-ork ~/ps/mini-ork/.mini-ork/runs \
+  --mini-ork-export .traceotter/mini-ork-episodes.jsonl \
   --out .traceotter/local \
   --limit-files 500
 ```

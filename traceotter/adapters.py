@@ -710,6 +710,11 @@ def _parse_claude_jsonl(path: Path, rows: list[dict[str, Any]]) -> Episode:
 
 
 def _parse_mini_ork_artifact(path: Path) -> Episode | None:
+    """Deprecated: one keyword-labelled step per run file (``--mini-ork <runs dir>``).
+
+    Its status comes from words in the file, not verifier evidence, so the
+    episode is never imitated. Use the ``mini-ork.episodes/v1`` export instead.
+    """
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -736,7 +741,7 @@ def _parse_mini_ork_artifact(path: Path) -> Episode | None:
         scope="docs",
         steps=[step],
         outcome=outcome,
-        labels=Labels(should_imitate=outcome.status == "completed", process_score=0.4),
+        labels=Labels(should_imitate=False, process_score=0.4),
     )
 
 
