@@ -19,17 +19,19 @@ running on real history) and the prioritized fix plan.
 
 ## Milestones
 
+Status as of 2026-12. Open work is tracked in [2026-12-improvements.md](2026-12-improvements.md).
+
 | Milestone | Status | Purpose |
 | --- | --- | --- |
 | M0: Distillation Bootstrap | Done | Convert JSONL history into normalized episodes, procedural skills, and LLaMA-Factory SFT artifacts. |
-| M1: Evaluation Harness | Planned | Measure route, verification, and safety on held-out episodes, with rubric/process scoring and cross-run regression tracking. |
-| M2: Dataset Quality Gates | Planned | Prevent secrets, failed workflows, duplicates, and low-quality traces from entering training; validate against the ADP schema. |
-| M3: Training Automation | Planned | Make the path from exported dataset to first LoRA run reproducible (LLaMA-Factory SFT/DPO). |
-| M4: Public Bootstrap Mixer | Planned | Mix local traces with the now-released ADP (~1.3M) and Open-SWE-Traces (~207K) corpora while preserving provenance and weights. |
-| M5: Richer & Teacher-Graded Targets | Planned | Move beyond route/procedure/verification into tool choice, recovery, review, and patch planning. |
-| M6: On-Policy Distillation | Planned (new) | Train the student on its own sampled trajectories with a frozen teacher grading each token. The dense-reward, on-policy bridge between SFT and RL. |
-| M7: Reward Modeling & Agentic RL | Planned | Add process/rubric/execution rewards and GRPO via verl, only after evaluation is stable. |
-| M8: OSS Readiness | Planned | Add CI, contribution docs, privacy guidance, and sanitized examples. |
+| M1: Evaluation Harness | Done (`eval`) | Measure route, verification, and safety on held-out episodes, with rubric/process scoring and cross-run regression tracking. |
+| M2: Dataset Quality Gates | Done (`quality`) | Prevent secrets, failed workflows, duplicates, and low-quality traces from entering training; validate against the ADP schema. |
+| M3: Training Automation | Done (`train`) | Make the path from exported dataset to first LoRA run reproducible (LLaMA-Factory SFT/DPO). |
+| M4: Public Bootstrap Mixer | Done (`mix`) | Mix local traces with the now-released ADP (~1.3M) and Open-SWE-Traces (~207K) corpora while preserving provenance and weights. |
+| M5: Richer & Teacher-Graded Targets | Done (`export-targets`) | Move beyond route/procedure/verification into tool choice, recovery, review, and patch planning. |
+| M6: On-Policy Distillation | Export done (`distill-onpolicy` writes prompts + TRL config; training runs in TRL) | Train the student on its own sampled trajectories with a frozen teacher grading each token. The dense-reward, on-policy bridge between SFT and RL. |
+| M7: Reward Modeling & Agentic RL | Partly (`export-reward` writes reward + verl artifacts; no GRPO run yet) | Add process/rubric/execution rewards and GRPO via verl, only after evaluation is stable. |
+| M8: OSS Readiness | Done (CI, CONTRIBUTING, SECURITY, PRIVACY, `examples/`) | Add CI, contribution docs, privacy guidance, and sanitized examples. |
 
 ## Detailed Tasks
 
@@ -77,7 +79,8 @@ TraceOtter is productive when an engineer can run:
 
 ```bash
 traceotter --json distill --jsonl /path/to/history --out .traceotter/local
-traceotter --json eval --episodes .traceotter/local/episodes.jsonl --out .traceotter/eval
+traceotter --json eval --episodes .traceotter/local/episodes.jsonl \
+  --predictions .traceotter/predictions.jsonl --out .traceotter/eval
 traceotter --json train --dataset .traceotter/local/llamafactory
 traceotter --json distill-onpolicy --episodes .traceotter/local/episodes.jsonl \
   --student saves/traceotter-qwen3-4b-lora --teacher Qwen/Qwen3-Coder-Next \
