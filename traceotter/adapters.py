@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import deque
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -481,18 +482,27 @@ def _codex_usage(rows: list[dict[str, Any]]) -> tuple[int, int, float]:
 
 
 def load_jsonl(path: Path, limit: int | None = None) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
+    """Parsed rows; with ``limit``, the first half and the last half of them.
+
+    The end of a session holds the final step, the last test result and the
+    cumulative usage, so a capped read keeps both ends instead of the head only.
+    """
+    head: list[dict[str, Any]] = []
+    tail: deque[dict[str, Any]] = deque(maxlen=(limit - limit // 2) if limit else None)
+    head_size = limit // 2 if limit else None
     with path.open("r", encoding="utf-8", errors="replace") as handle:
         for line in handle:
             if not line.strip():
                 continue
             try:
-                rows.append(json.loads(line))
+                row = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if limit and len(rows) >= limit:
-                break
-    return rows
+            if head_size is None or len(head) < head_size:
+                head.append(row)
+            else:
+                tail.append(row)
+    return head + list(tail)
 
 
 def parse_file(path: Path, max_events: int | None = None) -> Episode | None:

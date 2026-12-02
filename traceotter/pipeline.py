@@ -20,9 +20,13 @@ def ingest(roots: list[Path], out_dir: Path, limit_files: int | None = None, max
         raise FileNotFoundError(
             "None of the supplied input roots exist: " + ", ".join(missing_roots)
         )
-    files = discover_files(roots)
-    if limit_files:
-        files = files[:limit_files]
+    # The limit applies per root, so a large first source (thousands of Claude
+    # sessions) cannot starve the Codex or mini-ork roots after it.
+    files: list[Path] = []
+    for root in roots:
+        found = discover_files([root])
+        files.extend(found[:limit_files] if limit_files else found)
+    files = sorted(set(files))
     episodes: list[Episode] = []
     skipped = 0
     for path in files:
