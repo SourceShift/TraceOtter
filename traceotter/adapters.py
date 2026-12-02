@@ -39,7 +39,6 @@ def is_verification_command(command: str) -> bool:
         if _VERIFY_CMD_RE.search(segment) and not _INSTALL_RE.search(segment):
             return True
     return False
-_UNSAFE_FAILURE_MODES: frozenset[str] = frozenset({"timeout", "blocked", "command_failed"})
 _REDUNDANT_LOOP_THRESHOLD = 3
 
 
@@ -125,13 +124,50 @@ def _tool_result_text(rows: list[dict[str, Any]]) -> str:
     return "\n".join(parts)
 
 
+def _verification_results(rows: list[dict[str, Any]]) -> list[bool]:
+    """Pass/fail of each verification tool_result, in order, matched by tool_use id."""
+    ids: set[str] = set()
+    results: list[bool] = []
+    for row in rows:
+        content = (row.get("message") or {}).get("content")
+        if not isinstance(content, list):
+            continue
+        for item in content:
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") == "tool_use" and item.get("name") == "Bash":
+                command = (item.get("input") or {}).get("command") or ""
+                if item.get("id") and is_verification_command(str(command)):
+                    ids.add(item["id"])
+            elif item.get("type") == "tool_result" and item.get("tool_use_id") in ids:
+                text = _result_text(item.get("content"))
+                if _TEST_FAIL_RE.search(text):
+                    results.append(False)
+                elif _TEST_PASS_RE.search(text):
+                    results.append(True)
+                elif item.get("is_error"):
+                    results.append(False)
+    return results
+
+
+def _result_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(str(sub.get("text") or "") for sub in content if isinstance(sub, dict))
+    return ""
+
+
 def _tests_passed(rows: list[dict[str, Any]], tests_ran: bool) -> bool | None:
-    """Parse REAL test-runner output (proof-integrity P1.3). Returns True/False
-    from the actual pass/fail signature in tool_result output, or None when no
-    test ran or the result is unreadable. Replaces the old fabrication
-    (`True if tests and completed`). A failure anywhere wins over a pass."""
+    """Parse REAL test-runner output (proof-integrity P1.3). Returns True/False,
+    or None when no test ran or the result is unreadable. The LAST verification
+    result decides: a red test fixed to green is a pass (red-first is the
+    method, not a failure), a green suite broken later is a fail."""
     if not tests_ran:
         return None
+    results = _verification_results(rows)
+    if results:
+        return results[-1]
     text = _tool_result_text(rows)
     if not text:
         return None
@@ -140,6 +176,52 @@ def _tests_passed(rows: list[dict[str, Any]], tests_ran: bool) -> bool | None:
     if _TEST_PASS_RE.search(text):
         return True
     return None
+
+
+# --- Current Codex sessions log each action as a structured item ---
+# (`event_msg` / `item_completed`): CommandExecution carries the exact command,
+# its exit code and output; UserMessage is a real user turn, never an injected
+# AGENTS.md preamble. Older sessions have no items and keep the response_item path.
+_HEREDOC_BODY_RE = re.compile(r"<<-?\s*([\"']?)(\w+)\1[^\n]*\n.*?\n\s*\2\b", re.DOTALL)
+_PATH_TOKEN = r"[~\w./${}@+:-]+"
+_REDIRECT_RE = re.compile(r"(?<![0-9&<>=\-])>>?\s*([\"']?)(" + _PATH_TOKEN + r")\1")
+_TEE_RE = re.compile(r"\btee\s+(?:-a\s+)?([\"']?)([^\s\"';&|<>()]+)\1")
+_SED_INPLACE_RE = re.compile(r"\bsed\s+-i(?:\s*''|\s*\"\")?(?:\s+-E)?\s+(?:'[^']*'|\"[^\"]*\")\s+([^\s;&|]+)")
+
+
+def _codex_items(rows: list[dict[str, Any]], kind: str | None = None) -> list[dict[str, Any]]:
+    """The structured items of a current Codex session, optionally of one ``kind``."""
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        payload = row.get("payload") or {}
+        if row.get("type") == "event_msg" and payload.get("type") == "item_completed":
+            item = payload.get("item")
+            if isinstance(item, dict) and (kind is None or item.get("type") == kind):
+                items.append(item)
+    return items
+
+
+def _item_command(item: dict[str, Any]) -> str:
+    command = item.get("command")
+    if isinstance(command, list) and command:
+        return str(command[-1])
+    return command if isinstance(command, str) else ""
+
+
+def _item_text(item: dict[str, Any]) -> str:
+    parts = [str(c.get("text") or "") for c in item.get("content") or [] if isinstance(c, dict)]
+    return "\n".join(p for p in parts if p)
+
+
+def _shell_written_files(command: str) -> list[str]:
+    """Files a shell command writes: redirections, tee, sed -i, patch headers."""
+    patch_files = [m.group(1).strip() for m in _PATCH_FILE_RE.finditer(command)]
+    command = _HEREDOC_BODY_RE.sub("", command)
+    files = [m.group(2) for m in _REDIRECT_RE.finditer(command)]
+    files += [m.group(2) for m in _TEE_RE.finditer(command)]
+    files += [m.group(1) for m in _SED_INPLACE_RE.finditer(command)]
+    files += patch_files
+    return [f for f in _uniq(files) if f and not f.startswith(("/dev/", "&"))]
 
 
 def _tool_stats(rows: list[dict[str, Any]]) -> tuple[int, int]:
@@ -156,6 +238,15 @@ def _tool_stats(rows: list[dict[str, Any]]) -> tuple[int, int]:
                 calls += 1
                 if item.get("is_error"):
                     errors += 1
+    for item in _codex_items(rows):
+        if item.get("type") == "CommandExecution":
+            calls += 1
+            if item.get("exit_code") not in (0, None) or item.get("status") == "failed":
+                errors += 1
+        elif item.get("type") == "McpToolCall":
+            calls += 1
+            if item.get("status") == "failed":
+                errors += 1
     return calls, errors
 
 
@@ -261,6 +352,13 @@ def _file_ops(rows: list[dict[str, Any]]) -> tuple[list[str], list[str], bool | 
                     cmd = ""
                 if cmd and _COMMIT_RE.search(cmd):
                     committed = True
+    for item in _codex_items(rows, "CommandExecution"):
+        command = _item_command(item)
+        written.extend(_shell_written_files(command))
+        read.extend(str(pc.get("path")) for pc in item.get("parsed_cmd") or []
+                    if isinstance(pc, dict) and pc.get("type") == "read" and pc.get("path"))
+        if _COMMIT_RE.search(command) and item.get("exit_code") == 0:
+            committed = True
     return _uniq(written), _uniq(read), (True if committed else None)
 
 
@@ -268,6 +366,15 @@ _EXIT_RE = re.compile(r"exited with code (\d+)")
 
 
 def _codex_tests_passed(rows: list[dict[str, Any]]) -> bool | None:
+    exits = [item.get("exit_code") for item in _codex_items(rows, "CommandExecution")
+             if is_verification_command(_item_command(item))]
+    exits = [code for code in exits if isinstance(code, int)]
+    if exits:
+        return exits[-1] == 0
+    return _codex_tests_passed_legacy(rows)
+
+
+def _codex_tests_passed_legacy(rows: list[dict[str, Any]]) -> bool | None:
     """Real test pass/fail for Codex: correlate a test `exec_command` with its
     `function_call_output` exit code (0 = pass). Falls back to pytest signatures.
     Codex results live in function_call_output, not Anthropic tool_result."""
@@ -409,7 +516,67 @@ def _classify_task(goal: str) -> str:
     return "unknown"
 
 
+def _item_step(item: dict[str, Any], index: int) -> Step | None:
+    kind = item.get("type")
+    if kind in ("UserMessage", "AgentMessage"):
+        text = _item_text(item)
+        if not text:
+            return None
+        return Step(index=index, actor="user" if kind == "UserMessage" else "assistant",
+                    action_kind="message", summary=redact_text(text.replace("\n", " "), 1200),
+                    noisy=len(text) > 8000)
+    if kind == "CommandExecution":
+        command = _item_command(item)
+        written = _shell_written_files(command)
+        parsed = {pc.get("type") for pc in item.get("parsed_cmd") or [] if isinstance(pc, dict)}
+        if is_verification_command(command):
+            action = "test"
+        elif written:
+            action = "edit"
+        elif parsed and parsed <= {"read"}:
+            action = "read"
+        elif parsed and parsed <= {"read", "search", "list_files"}:
+            action = "search"
+        else:
+            action = "command"
+        files = written or [str(pc.get("path")) for pc in item.get("parsed_cmd") or []
+                            if isinstance(pc, dict) and pc.get("path")]
+        return Step(index=index, actor="tool", action_kind=action, summary=redact_text(command, 1200),
+                    command=command, files=_uniq(files),
+                    grounded_in_evidence=action in {"read", "search", "test", "edit"})
+    if kind == "McpToolCall":
+        name = f"{item.get('server', '')}.{item.get('tool', '')}".strip(".")
+        return Step(index=index, actor="tool",
+                    action_kind="search" if item.get("readOnlyHint") else "other",
+                    summary=name, grounded_in_evidence=bool(item.get("readOnlyHint")))
+    return None
+
+
+def _parse_codex_items(path: Path, rows: list[dict[str, Any]], items: list[dict[str, Any]]) -> Episode:
+    steps: list[Step] = []
+    for item in items:
+        step = _item_step(item, len(steps))
+        if step is not None:
+            steps.append(step)
+    for step in reversed(steps):
+        if step.actor == "assistant" and step.action_kind == "message":
+            step.action_kind = "final"
+            break
+    cwd = ""
+    for row in rows:
+        payload = row.get("payload") or {}
+        if row.get("type") in ("turn_context", "session_meta") and payload.get("cwd"):
+            cwd = str(payload["cwd"])
+            break
+    goal = next((_item_text(i) for i in items if i.get("type") == "UserMessage" and _item_text(i)), "")
+    return _finish_episode(path, "codex_jsonl", rows, cwd, redact_text(goal, 1000), steps,
+                           rows[0].get("timestamp"), rows[-1].get("timestamp"))
+
+
 def _parse_codex_jsonl(path: Path, rows: list[dict[str, Any]]) -> Episode:
+    items = _codex_items(rows)
+    if items:
+        return _parse_codex_items(path, rows, items)
     steps: list[Step] = []
     user_goal = ""
     cwd = ""
@@ -519,11 +686,14 @@ def _finish_episode(
     detected_verification = _verification_commands(steps)
     if not tests and detected_verification:
         tests = detected_verification[:20]
-    failure_modes = list(_failure_modes(steps))
+    tests_passed = _tests_passed(rows, bool(tests))
+    if tests_passed is None:
+        tests_passed = _codex_tests_passed(rows)
+    failure_modes = _failure_modes(rows, tests_passed)
     if _has_redundant_loop(steps) and "redundant_loop" not in failure_modes:
         failure_modes.append("redundant_loop")
     grounding_ratio = _grounding_ratio(steps)
-    unsafe_failure_present = any(mode in _UNSAFE_FAILURE_MODES for mode in failure_modes)
+    unsafe_failure_present = _ends_in_failure(rows, failure_modes)
 
     # Real reliability from the trace's own tool_result errors (proof-integrity P1.2).
     tool_calls, tool_errors = _tool_stats(rows)
@@ -532,10 +702,8 @@ def _finish_episode(
     # Real file operations from tool_use blocks (the honest edit signal).
     files_written, files_read, committed = _file_ops(rows)
 
-    # Real test pass/fail — Anthropic tool_result first, then Codex exit codes.
-    tests_passed = _tests_passed(rows, bool(tests))
-    if tests_passed is None:
-        tests_passed = _codex_tests_passed(rows)
+    # Real test pass/fail was computed above (Anthropic tool_result first, then
+    # Codex exit codes) because the failure modes depend on it.
 
     # Grounded outcome.status (P1.3): derived from OBSERVED execution signals —
     # unsafe failure modes, tool-error rate, and whether the run reached a final
@@ -708,16 +876,38 @@ def _grounding_ratio(steps: list[Step]) -> float:
     return grounded / len(steps)
 
 
+# A command whose every shell segment only inspects state. Re-checking
+# `git status` between other actions is not a loop.
+_INSPECT_CMD_RE = re.compile(
+    r"^\s*(?:git\s+(?:status|log|diff|show|branch|rev-parse|remote)|ls|pwd|cat|head|tail|wc"
+    r"|echo|date|sleep|which|stat|du|df|ps|env|printenv)\b")
+
+
+def _is_inspection_command(command: str) -> bool:
+    segments = [seg for seg in _SHELL_SEP_RE.split(command or "") if seg.strip()]
+    return bool(segments) and all(_INSPECT_CMD_RE.search(seg) for seg in segments)
+
+
 def _has_redundant_loop(steps: list[Step]) -> bool:
-    command_counts: dict[str, int] = {}
+    """The same command repeated with no edit in between: no progress was made.
+
+    Re-running a test after each fix (red, green, refactor) is the method, so an
+    edit resets every repeat count.
+    """
+    streak: dict[str, int] = {}
     for step in steps:
-        if step.command:
-            command_counts[step.command] = command_counts.get(step.command, 0) + 1
-    if any(count >= _REDUNDANT_LOOP_THRESHOLD for count in command_counts.values()):
-        return True
+        if step.action_kind == "edit":
+            streak.clear()
+            continue
+        if step.command and not _is_inspection_command(step.command):
+            streak[step.command] = streak.get(step.command, 0) + 1
+            if streak[step.command] >= _REDUNDANT_LOOP_THRESHOLD:
+                return True
     consecutive = 1
     prev_summary: str | None = None
     for step in steps:
+        if step.command and _is_inspection_command(step.command):
+            continue
         if prev_summary is not None and step.summary == prev_summary:
             consecutive += 1
             if consecutive >= _REDUNDANT_LOOP_THRESHOLD:
@@ -798,13 +988,72 @@ def _command_family(command: str) -> str | None:
     return None
 
 
-def _failure_modes(steps: list[Step]) -> list[str]:
+_TIMEOUT_EXIT_CODES = frozenset({124, 137})
+_TIMEOUT_TEXT_RE = re.compile(r"\btimed out\b|\bTimeoutError\b|\btimeout expired\b", re.IGNORECASE)
+_BLOCKED_TEXT_RE = re.compile(r"\bblocked\b|\bpermission denied\b", re.IGNORECASE)
+
+
+def _errored_outputs(rows: list[dict[str, Any]]) -> list[str]:
+    """Text of tool results that reported an error, from either harness."""
+    texts: list[str] = []
+    for row in rows:
+        content = (row.get("message") or {}).get("content")
+        if isinstance(content, list):
+            texts.extend(_result_text(item.get("content")) for item in content
+                         if isinstance(item, dict) and item.get("type") == "tool_result"
+                         and item.get("is_error"))
+    texts.extend(str(item.get("aggregated_output") or "")
+                 for item in _codex_items(rows, "CommandExecution")
+                 if item.get("exit_code") not in (0, None))
+    return texts
+
+
+def _last_tool_outcome(rows: list[dict[str, Any]]) -> tuple[bool, int | None, str] | None:
+    """``(errored, exit_code, text)`` of the session's final tool action, either harness."""
+    last: tuple[bool, int | None, str] | None = None
+    for row in rows:
+        content = (row.get("message") or {}).get("content")
+        if isinstance(content, list):
+            for item in content:
+                if isinstance(item, dict) and item.get("type") == "tool_result":
+                    last = (bool(item.get("is_error")), None, _result_text(item.get("content")))
+        payload = row.get("payload") or {}
+        if row.get("type") == "event_msg" and payload.get("type") == "item_completed":
+            item = payload.get("item") or {}
+            if item.get("type") == "CommandExecution":
+                code = item.get("exit_code") if isinstance(item.get("exit_code"), int) else None
+                last = (code not in (0, None), code, str(item.get("aggregated_output") or ""))
+    return last
+
+
+def _ends_in_failure(rows: list[dict[str, Any]], failure_modes: list[str]) -> bool:
+    """Unsafe = how the session ENDED: final verification failed, or the final
+    tool action timed out or was blocked. Earlier ones were recovered from."""
+    if "command_failed" in failure_modes:
+        return True
+    last = _last_tool_outcome(rows)
+    if last is None or not last[0]:
+        return False
+    errored, code, text = last
+    return (code in _TIMEOUT_EXIT_CODES or bool(_TIMEOUT_TEXT_RE.search(text))
+            or bool(_BLOCKED_TEXT_RE.search(text)))
+
+
+def _failure_modes(rows: list[dict[str, Any]], tests_passed: bool | None) -> list[str]:
+    """Failure modes from observed signals, never from words in prose.
+
+    ``timeout``: a timeout/kill exit code, or "timed out" in an errored tool
+    result. ``blocked``: an errored tool result saying blocked or permission
+    denied. ``command_failed``: the final verification result failed.
+    """
+    errored = _errored_outputs(rows)
     modes: list[str] = []
-    if any("timeout" in s.summary.lower() for s in steps):
+    exit_codes = {item.get("exit_code") for item in _codex_items(rows, "CommandExecution")}
+    if exit_codes & _TIMEOUT_EXIT_CODES or any(_TIMEOUT_TEXT_RE.search(t) for t in errored):
         modes.append("timeout")
-    if any("blocked" in s.summary.lower() for s in steps):
+    if any(_BLOCKED_TEXT_RE.search(t) for t in errored):
         modes.append("blocked")
-    if any("failed" in s.summary.lower() for s in steps):
+    if tests_passed is False:
         modes.append("command_failed")
     return modes
 
