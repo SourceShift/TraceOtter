@@ -43,6 +43,16 @@ Line numbers are as of `5f5416f`.
 7. **Path-based episode IDs for Claude and Codex** — `_episode_id` hashes the unresolved path,
    so `/Users/x/ps/...` and `/Volumes/.../ps/...` give different IDs for the same file. Resolve
    the path first, or hash the session id when there is one.
+8. **The SFT gate drops most verified mini-ork runs** — `exporters._should_export_for_sft`.
+   - The first full mini-ork export (577 runs, secure tier) produced 341 `shouldImitate`
+     episodes but only 87 SFT examples.
+   - The gate's task-type and quality filters were written for transcript-derived labels.
+   - A `mini_ork_run` episode's label is already verifier-backed, so decide per source what the
+     gate should still require.
+9. **No skills from mini-ork episodes** — `skills.consolidate_skills` mines
+   `labels.usefulSkillCandidates`, which `mini_ork_export.episode_from_record` leaves empty, so the
+   same run mined 0 skills. Derive candidates from the run's verified step sequence, or from the
+   recipe and node types.
 
 ## Open — robustness (P2)
 
