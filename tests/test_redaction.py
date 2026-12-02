@@ -42,6 +42,14 @@ def test_private_path_prefixes_are_rewritten():
     assert redact_text("/Volumes/disk1/ps/app") == "<volume>/ps/app"
 
 
+def test_a_bare_home_dir_is_rewritten_at_any_delimiter():
+    # Seen in a real mini-ork export: an env dump inside a JSON-escaped string.
+    assert redact_text('"HOME": "/Users/admin"') == '"HOME": "~"'
+    assert redact_text('env \\"/Users/admin\\" x') == 'env \\"~\\" x'
+    assert redact_text("HOME=/Users/admin") == "HOME=~"
+    assert redact_text("cd /Volumes/docker-ssd && ls") == "cd <volume> && ls"
+
+
 def _secret_session(tmp_path):
     rows = [
         {"cwd": "/Users/alice/ps/app", "message": {"role": "user",

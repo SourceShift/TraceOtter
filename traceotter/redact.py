@@ -49,8 +49,10 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
 
 # A home or volume prefix names the operator and their disk, never the task.
 _PATH_RULES: list[tuple[str, re.Pattern[str], str]] = [
-    ("home_path", re.compile(r"/(?:Users|home)/[^/\s\"']+(?=/|$)"), "~"),
-    ("volume_path", re.compile(r"/Volumes/[^/\s\"']+(?=/|$)"), "<volume>"),
+    # The name ends at any delimiter, including a JSON-escaped quote (`\\"`),
+    # so `"HOME": "/Users/alice"` is caught as well as `/Users/alice/src`.
+    ("home_path", re.compile(r"/(?:Users|home)/[^/\s\"'\\,;:)\]}]+(?=[/\\\"'\s,;:)\]}]|$)"), "~"),
+    ("volume_path", re.compile(r"/Volumes/[^/\s\"'\\,;:)\]}]+(?=[/\\\"'\s,;:)\]}]|$)"), "<volume>"),
     ("win_home_path", re.compile(r"[A-Za-z]:\\+Users\\+[^\\\s\"']+(?=\\|$)"), "~"),
 ]
 
