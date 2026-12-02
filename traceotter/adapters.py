@@ -52,8 +52,18 @@ def discover_files(roots: Iterable[Path]) -> list[Path]:
             files.append(root)
             continue
         for pattern in ("**/*.jsonl", "**/COMPLETION_REPORT.md", "**/*summary*.json", "**/*verdict*.json"):
-            files.extend(path for path in root.glob(pattern) if path.is_file())
+            files.extend(path for path in root.glob(pattern)
+                         if path.is_file() and not _is_copied_tree(path.relative_to(root)))
     return sorted(set(files))
+
+
+# A run dir can hold a working copy of another repo (`<name>-work/`), plus
+# dependency and VCS trees; their files are not this agent's history.
+_SKIPPED_DIRS = frozenset({"node_modules", ".git", ".venv", "__pycache__"})
+
+
+def _is_copied_tree(relative: Path) -> bool:
+    return any(part in _SKIPPED_DIRS or part.endswith("-work") for part in relative.parts[:-1])
 
 
 # Approximate per-1M-token prices (Claude Sonnet-class; order-of-magnitude —

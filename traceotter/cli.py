@@ -231,10 +231,11 @@ def _add_roots(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--codex", action="append", type=Path, default=[], help="Codex session root or JSONL file")
     parser.add_argument("--claude", action="append", type=Path, default=[], help="Claude project root or JSONL file")
     parser.add_argument("--mini-ork", action="append", type=Path, default=[], help="mini-ork run root or artifact file")
+    parser.add_argument("--mini-ork-export", action="append", type=Path, default=[], help="mini-ork.episodes/v1 export file (mini-ork traceotter export)")
 
 
 def _roots_from_args(args: argparse.Namespace) -> list[Path]:
-    return [*args.jsonl, *args.codex, *args.claude, *args.mini_ork]
+    return [*args.jsonl, *args.codex, *args.claude, *args.mini_ork, *args.mini_ork_export]
 
 
 def _episodes_from_jsonl(path: Path) -> list[Episode]:

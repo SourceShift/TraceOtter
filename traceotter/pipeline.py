@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .adapters import discover_files, parse_file
+from .adapters import _redact_episode, discover_files, parse_file
 from .exporters import export_llamafactory
 from .io import read_jsonl, write_json, write_jsonl
+from .mini_ork_export import is_mini_ork_export, parse_mini_ork_export
 from .models import Episode
 from .quality import run_quality
 from .skills import consolidate_skills
@@ -25,6 +26,10 @@ def ingest(roots: list[Path], out_dir: Path, limit_files: int | None = None, max
     episodes: list[Episode] = []
     skipped = 0
     for path in files:
+        if is_mini_ork_export(path):
+            # One mini-ork export file holds one record per run.
+            episodes.extend(_redact_episode(e) for e in parse_mini_ork_export(path))
+            continue
         episode = parse_file(path, max_events=max_events_per_file)
         if episode is None:
             skipped += 1
