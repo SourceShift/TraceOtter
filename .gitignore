@@ -1,5 +1,6 @@
 .venv/
-.mcp.json
+# Any MCP config or backup can hold plaintext credentials.
+.mcp.json*
 __pycache__/
 *.py[cod]
 .pytest_cache/
