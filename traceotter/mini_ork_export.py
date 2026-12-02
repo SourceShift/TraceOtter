@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,9 @@ EXPORT_SCHEMA = "mini-ork.episodes/v1"
 
 # mini-ork task classes that are implementation work under TraceOtter's names.
 _TASK_TYPES = {"code_fix": "code_fix", "framework_edit": "implementation", "bug_fix": "bug_fix"}
+# mini-ork's probe scorer runs each apply-gate arm under a copied recipe
+# ``<recipe>__probe_<pid>_<idx>``; exports before the ``probe`` field only show the name.
+_PROBE_RECIPE_RE = re.compile(r"__probe_\d+_\d+$")
 _TEST_VERIFIER_HINTS = ("test", "spec")
 # A node's role as a step kind, for nodes exported without a transcript.
 _NODE_KINDS = {"classifier": "plan", "planner": "plan", "researcher": "search", "implementer": "edit",
@@ -160,7 +164,12 @@ def episode_from_record(record: dict[str, Any], path: Path) -> Episode:
     verifiers = record.get("verifiers") or []
     steps, stats = _transcript_steps(record.get("nodes") or [], _diff_files(record.get("diff") or ""), verifiers)
     recipe = str(record.get("recipe") or "")
-    candidates = _candidate_skill_lines(steps) + ([f"recipe:{recipe}"] if recipe else [])
+    probe = record.get("probe") or ({"base_recipe": _PROBE_RECIPE_RE.sub("", recipe)}
+                                    if _PROBE_RECIPE_RE.search(recipe) else None)
+    # A probe arm measures a candidate prompt on a frozen task; it teaches
+    # nothing about routing real work, so it is neither imitated nor mined.
+    candidates = [] if probe else (
+        _candidate_skill_lines(steps) + ([f"recipe:{recipe}"] if recipe else []))
     label = record.get("label") or {}
     run_verdict = str((record.get("run_verdict") or {}).get("verdict") or "").lower()
     if label.get("imitate") or run_verdict == "pass":
@@ -199,11 +208,12 @@ def episode_from_record(record: dict[str, Any], path: Path) -> Episode:
             files_read=_uniq(stats["read"]),
         ),
         labels=Labels(
-            should_imitate=bool(label.get("imitate")),
+            should_imitate=bool(label.get("imitate")) and not probe,
             failure_modes=failure_modes,
             useful_skill_candidates=candidates,
             process_score=round(sum(rewards) / len(rewards), 4) if rewards else 0.0,
             cost_efficiency_score=max(0.0, min(1.0, 1.0 - cost / REFERENCE_EPISODE_BUDGET_USD)),
             grounding_ratio=_grounding_ratio(steps),
         ),
+        artifacts=[{"kind": "probe", "baseRecipe": probe.get("base_recipe")}] if probe else [],
     )

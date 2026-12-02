@@ -63,3 +63,20 @@ def test_mini_ork_runs_feed_skill_mining(tmp_path):
     assert "recipe:framework-edit" in episodes[0].labels.useful_skill_candidates
     titles = {s.title for s in consolidate_skills(episodes)}
     assert "recipe:framework-edit" in titles and "edit+read" in titles
+
+
+def _probe(run_id, *, marked):
+    record = _record(run_id, goal="probe task")
+    record["recipe"] = "code-fix__probe_19631_0"
+    if marked:
+        record["probe"] = {"base_recipe": "code-fix"}
+    return record
+
+
+def test_probe_arms_are_neither_imitated_nor_mined(tmp_path):
+    export = _export(tmp_path / "e.jsonl", _probe("p1", marked=True), _probe("p2", marked=False),
+                     _probe("p3", marked=False))
+    episodes = parse_mini_ork_export(export)
+    assert all(not e.labels.should_imitate and not e.labels.useful_skill_candidates for e in episodes)
+    assert {e.artifacts[0]["baseRecipe"] for e in episodes} == {"code-fix"}
+    assert consolidate_skills(episodes) == []
