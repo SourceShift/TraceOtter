@@ -31,13 +31,18 @@ _VERIFY_CMD_RE = re.compile(
 _INSTALL_RE = re.compile(
     r"\b(?:pip3?|uv\s+pip|poetry|npm|pnpm|yarn|bun|brew|apt(?:-get)?|cargo)\s+(?:install|add|i)\b",
     re.IGNORECASE)
-_SHELL_SEP_RE = re.compile(r"&&|\|\||;|\|")
+_SHELL_SEP_RE = re.compile(r"&&|\|\||;|\||\n")
+# A segment led by a search or print tool can name a test runner without running it.
+_MENTION_ONLY_RE = re.compile(
+    r"^\s*(?:grep|egrep|rg|ag|ack|git\s+(?:grep|log|show|diff)|cat|head|tail|sed|awk|echo|printf"
+    r"|less|find|ls|wc)\b")
 
 
 def is_verification_command(command: str) -> bool:
     """True when any shell segment of ``command`` runs a verification tool."""
     for segment in _SHELL_SEP_RE.split(command or ""):
-        if _VERIFY_CMD_RE.search(segment) and not _INSTALL_RE.search(segment):
+        if (_VERIFY_CMD_RE.search(segment) and not _INSTALL_RE.search(segment)
+                and not _MENTION_ONLY_RE.search(segment)):
             return True
     return False
 _REDUNDANT_LOOP_THRESHOLD = 3
