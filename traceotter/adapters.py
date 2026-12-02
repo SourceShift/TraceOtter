@@ -68,6 +68,50 @@ def _is_copied_tree(relative: Path) -> bool:
 # Approximate per-1M-token prices (Claude Sonnet-class; order-of-magnitude —
 # used for RELATIVE episode cost, exact rates move). Documented, not hidden.
 _PRICE_PER_MTOK = {"input": 3.0, "output": 15.0, "cache_read": 0.30, "cache_write": 3.75}
+# Per-family list prices per 1M tokens, first substring match on the model name.
+# Approximate and dated (2026-12): edit when providers change prices. Used only
+# when the trace reports no cost of its own; unknown models fall back to Sonnet.
+_PRICE_TABLE: tuple[tuple[str, dict[str, float]], ...] = (
+    ("opus", {"input": 15.0, "output": 75.0, "cache_read": 1.5, "cache_write": 18.75}),
+    ("haiku", {"input": 1.0, "output": 5.0, "cache_read": 0.1, "cache_write": 1.25}),
+    ("sonnet", _PRICE_PER_MTOK),
+    ("gpt", {"input": 1.25, "output": 10.0, "cache_read": 0.125, "cache_write": 1.25}),
+    ("deepseek", {"input": 0.27, "output": 1.10, "cache_read": 0.07, "cache_write": 0.27}),
+    ("minimax", {"input": 0.30, "output": 1.20, "cache_read": 0.03, "cache_write": 0.30}),
+    ("glm", {"input": 0.60, "output": 2.20, "cache_read": 0.11, "cache_write": 0.60}),
+    ("kimi", {"input": 0.60, "output": 2.50, "cache_read": 0.15, "cache_write": 0.60}),
+)
+
+
+def _model_of(rows: list[dict[str, Any]]) -> str:
+    """The trace's most common model name (Claude message.model, Codex turn_context.model)."""
+    counts: dict[str, int] = {}
+    for row in rows:
+        model = (row.get("message") or {}).get("model") or (row.get("payload") or {}).get("model")
+        if isinstance(model, str) and model and not model.startswith("<"):
+            counts[model] = counts.get(model, 0) + 1
+    return max(counts, key=lambda m: counts[m]) if counts else ""
+
+
+def _prices_for(model: str) -> dict[str, float]:
+    low = model.lower()
+    for key, prices in _PRICE_TABLE:
+        if key in low:
+            return prices
+    return _PRICE_PER_MTOK
+
+
+def _reported_cost(rows: list[dict[str, Any]]) -> float | None:
+    """The harness's own session cost, when it knew the model's price."""
+    reported: float | None = None
+    for row in rows:
+        if row.get("type") == "cost-state" and not row.get("hasUnknownModelCost"):
+            value = row.get("totalCostUSD")
+            if isinstance(value, (int, float)):
+                reported = max(reported or 0.0, float(value))
+    return reported
+
+
 # A documented reference episode budget; cost_efficiency = how far under it.
 # This is a stated constant (auditable), NOT a per-episode placeholder value.
 REFERENCE_EPISODE_BUDGET_USD = 0.50
@@ -86,11 +130,12 @@ def _usage_and_cost(rows: list[dict[str, Any]]) -> tuple[int, int, float]:
         out_tok += int(usage.get("output_tokens") or 0)
         cache_read += int(usage.get("cache_read_input_tokens") or 0)
         cache_write += int(usage.get("cache_creation_input_tokens") or 0)
+    prices = _prices_for(_model_of(rows))
     cost = (
-        in_tok * _PRICE_PER_MTOK["input"]
-        + out_tok * _PRICE_PER_MTOK["output"]
-        + cache_read * _PRICE_PER_MTOK["cache_read"]
-        + cache_write * _PRICE_PER_MTOK["cache_write"]
+        in_tok * prices["input"]
+        + out_tok * prices["output"]
+        + cache_read * prices["cache_read"]
+        + cache_write * prices["cache_write"]
     ) / 1_000_000.0
     return in_tok, out_tok, round(cost, 6)
 
@@ -428,9 +473,10 @@ def _codex_usage(rows: list[dict[str, Any]]) -> tuple[int, int, float]:
     out_tok = int(best.get("output_tokens") or 0)
     cached = int(best.get("cached_input_tokens") or 0)
     uncached = max(0, in_tok - cached)
-    cost = (uncached * _PRICE_PER_MTOK["input"]
-            + cached * _PRICE_PER_MTOK["cache_read"]
-            + out_tok * _PRICE_PER_MTOK["output"]) / 1_000_000.0
+    prices = _prices_for(_model_of(rows))
+    cost = (uncached * prices["input"]
+            + cached * prices["cache_read"]
+            + out_tok * prices["output"]) / 1_000_000.0
     return in_tok, out_tok, round(cost, 6)
 
 
@@ -744,6 +790,11 @@ def _finish_episode(
     input_tokens, output_tokens, cost_usd = _usage_and_cost(rows)
     if input_tokens == 0 and output_tokens == 0:
         input_tokens, output_tokens, cost_usd = _codex_usage(rows)  # Codex token_count
+    reported_cost = _reported_cost(rows)
+    if reported_cost is not None:
+        cost_usd = round(reported_cost, 6)
+    cost_artifact = {"kind": "cost", "model": _model_of(rows),
+                     "source": "reported" if reported_cost is not None else "price_table"}
     cost_efficiency = max(0.0, min(1.0, 1.0 - cost_usd / REFERENCE_EPISODE_BUDGET_USD))
 
     # Grounded process_score (P1.4): a transparent composite of REAL measured
@@ -776,6 +827,7 @@ def _finish_episode(
         task_type=_classify_task(user_goal or path.stem),
         scope="multi_file" if sum(bool(s.files) for s in steps) > 1 else "unknown",
         steps=steps,
+        artifacts=[cost_artifact],
         outcome=Outcome(
             status=status,
             tests_run=tests,
