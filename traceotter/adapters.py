@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .models import Episode, Labels, Outcome, Step
-from .redact import redact_text
+from .redact import redact_paths, redact_text
 
 
 # One verification classifier for every source: a test runner, type checker,
@@ -333,6 +333,11 @@ def load_jsonl(path: Path, limit: int | None = None) -> list[dict[str, Any]]:
 
 
 def parse_file(path: Path, max_events: int | None = None) -> Episode | None:
+    episode = _parse_source(path, max_events)
+    return _redact_episode(episode) if episode is not None else None
+
+
+def _parse_source(path: Path, max_events: int | None) -> Episode | None:
     if path.suffix == ".jsonl":
         rows = load_jsonl(path, max_events)
         if not rows:
@@ -341,6 +346,25 @@ def parse_file(path: Path, max_events: int | None = None) -> Episode | None:
             return _parse_codex_jsonl(path, rows)
         return _parse_claude_jsonl(path, rows)
     return _parse_mini_ork_artifact(path)
+
+
+def _redact_episode(episode: Episode) -> Episode:
+    """Scrub every free-text and path field, so no exporter sees a raw secret."""
+    episode.source_path = redact_paths(episode.source_path)
+    episode.cwd = redact_text(episode.cwd, 400)
+    episode.user_goal = redact_text(episode.user_goal, 1000)
+    for step in episode.steps:
+        step.summary = redact_text(step.summary, 1400)
+        if step.command:
+            step.command = redact_text(step.command, 2000)
+        step.files = [redact_paths(f) for f in step.files]
+    outcome = episode.outcome
+    outcome.tests_run = [redact_text(t, 400) for t in outcome.tests_run]
+    outcome.files_written = [redact_paths(f) for f in outcome.files_written]
+    outcome.files_read = [redact_paths(f) for f in outcome.files_read]
+    episode.labels.useful_skill_candidates = [
+        redact_text(c, 400) for c in episode.labels.useful_skill_candidates]
+    return episode
 
 
 def _episode_id(path: Path, rows: list[dict[str, Any]] | None = None) -> str:
