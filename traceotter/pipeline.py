@@ -7,7 +7,7 @@ from pathlib import Path
 from .adapters import _redact_episode, discover_files, parse_file
 from .exporters import export_llamafactory
 from .io import read_jsonl, write_json, write_jsonl
-from .mini_ork_export import is_mini_ork_export, parse_mini_ork_export
+from .mini_ork_export import covered_session_ids, is_mini_ork_export, parse_mini_ork_export
 from .models import Episode
 from .quality import run_quality
 from .skills import consolidate_skills
@@ -27,13 +27,20 @@ def ingest(roots: list[Path], out_dir: Path, limit_files: int | None = None, max
         found = discover_files([root])
         files.extend(found[:limit_files] if limit_files else found)
     files = sorted(set(files))
+    exports = [path for path in files if is_mini_ork_export(path)]
+    covered = covered_session_ids(exports)
     episodes: list[Episode] = []
     skipped = 0
     legacy_artifacts = 0
+    duplicate_sessions = 0
     for path in files:
-        if is_mini_ork_export(path):
+        if path in exports:
             # One mini-ork export file holds one record per run.
             episodes.extend(_redact_episode(e) for e in parse_mini_ork_export(path))
+            continue
+        if covered and _is_covered_session(path, covered):
+            # The same node's session, already in the export with its verifier label.
+            duplicate_sessions += 1
             continue
         episode = parse_file(path, max_events=max_events_per_file)
         if episode is None:
@@ -62,12 +69,20 @@ def ingest(roots: list[Path], out_dir: Path, limit_files: int | None = None, max
             "episodesWritten": len(episodes),
             "skipped": skipped,
             "legacyMiniOrkArtifacts": legacy_artifacts,
+            "duplicateMiniOrkSessions": duplicate_sessions,
             "warnings": warnings,
             "episodePath": str(episode_path),
         },
     )
     return {"episodes": episodes, "episode_path": episode_path, "files": len(files), "skipped": skipped,
-            "missing_roots": missing_roots, "warnings": warnings}
+            "missing_roots": missing_roots, "warnings": warnings, "duplicate_sessions": duplicate_sessions}
+
+
+def _is_covered_session(path: Path, covered: set[str]) -> bool:
+    """A Claude file is ``<session>.jsonl`` (its subagents live under ``<session>/``);
+    a Codex rollout ends in its session id."""
+    return (path.stem in covered or path.stem[-36:] in covered
+            or any(part in covered for part in path.parent.parts))
 
 
 def run_pipeline(roots: list[Path], out_dir: Path, limit_files: int | None = None, max_events_per_file: int | None = None) -> dict[str, object]:

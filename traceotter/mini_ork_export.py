@@ -48,17 +48,34 @@ def is_mini_ork_export(path: Path) -> bool:
         return False
 
 
-def parse_mini_ork_export(path: Path) -> list[Episode]:
-    """One episode per run record; records with another schema are skipped."""
-    episodes: list[Episode] = []
+def _records(path: Path):
     with path.open(encoding="utf-8") as handle:
         for line in handle:
-            if not line.strip():
-                continue
-            record = json.loads(line)
-            if record.get("schema") == EXPORT_SCHEMA and record.get("run_id"):
-                episodes.append(episode_from_record(record, path))
-    return episodes
+            if line.strip():
+                record = json.loads(line)
+                if record.get("schema") == EXPORT_SCHEMA and record.get("run_id"):
+                    yield record
+
+
+def covered_session_ids(paths: list[Path]) -> set[str]:
+    """Agent session ids the exports already hold, one per node that ran in a session.
+
+    A mini-ork lane's Claude Code session is also written under
+    ``~/.claude/projects``; ingesting both would count that node's work twice.
+    """
+    ids: set[str] = set()
+    for path in paths:
+        for record in _records(path):
+            for node in record.get("nodes") or []:
+                session = node.get("session_id")
+                if isinstance(session, str) and session:
+                    ids.add(session)
+    return ids
+
+
+def parse_mini_ork_export(path: Path) -> list[Episode]:
+    """One episode per run record; records with another schema are skipped."""
+    return [episode_from_record(record, path) for record in _records(path)]
 
 
 def _node_step(index: int, node: dict[str, Any], diff_files: list[str],

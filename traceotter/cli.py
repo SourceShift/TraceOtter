@@ -135,7 +135,7 @@ def main() -> int:
             return _emit(args, {"ok": False, "error": str(exc)})
         episodes = result["episodes"]
         assert isinstance(episodes, list)
-        return _emit(args, {"ok": True, "episodes": len(episodes), "files": result["files"], "skipped": result["skipped"], "missingRoots": result["missing_roots"], "warnings": result["warnings"], "episodePath": str(result["episode_path"])})
+        return _emit(args, {"ok": True, "episodes": len(episodes), "files": result["files"], "skipped": result["skipped"], "missingRoots": result["missing_roots"], "warnings": result["warnings"], "duplicateMiniOrkSessions": result["duplicate_sessions"], "episodePath": str(result["episode_path"])})
     if args.cmd == "consolidate":
         episodes = _episodes_from_jsonl(args.episodes)
         skills = consolidate_skills(episodes, min_support=args.min_support)
