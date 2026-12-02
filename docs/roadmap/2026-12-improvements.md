@@ -31,21 +31,15 @@ Line numbers are as of `5f5416f`. Updated 2026-12-02 after the P1/P2 fixes.
 | `[llamafactory]`, `[trl]`, `[verl]` extras (P2 #15) | `03165a3` |
 | Roadmap status and the eval example; the untracked `CLAUDE.md` refreshed locally (P2 #16) | `07ff135` |
 | ruff F841 (P2 #17) | `98d14d7` |
+| The exported LLaMA-Factory config names absolute `dataset_dir` and `output_dir` (it had no `dataset_dir`, so `llamafactory-cli` looked in `./data`) | `7fe8757` |
+| A mini-ork node's own Claude Code / Codex session is skipped when the export carries its `session_id` | `8371188` |
+| Probe-scorer arms (`<recipe>__probe_<pid>_<idx>`) are neither imitated nor mined | `d840ee3` |
+| mini-ork is credited where its labels go: dataset card, report `labelledBy`, route skills name `mini-ork run`, `doctor`, README | `01599eb` |
 
 ## Open
 
-1. **The export config's `output_dir` is still relative** (`saves/traceotter-qwen3-4b-lora` in
-   `exporters._llamafactory_config`), so LLaMA-Factory writes the adapter wherever it is launched.
-   Anchoring it to the dataset dir changes three existing test assertions that pin the literal;
-   that needs a decision before it changes.
-2. **mini-ork work can be counted twice.** mini-ork's Claude lanes also leave session files
-   under `~/.claude/projects`, so ingesting that root next to the export adds each node's work
-   again as a `claude_jsonl` episode. Skip Claude sessions whose cwd is a mini-ork run or
-   worktree dir when an export is also ingested, or match on session ids if the export
-   carries them.
-3. **Probe recipes appear as route skills** (`recipe:code-fix__probe_19631_0`). These are real
-   records of mini-ork's probe runs; decide on the mini-ork side whether the export should
-   mark or omit probe runs.
+Nothing open from this review. mini-ork's side (node `session_id`, probe runs skipped by
+default, manifest `producer`) ships in mini-ork's `ti-m2-export-dedupe-probes` change.
 
 ## Integration with mini-ork
 
