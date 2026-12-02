@@ -258,7 +258,6 @@ def test_target_procedure_drops_redundant_loop_steps() -> None:
     )
 
     procedure = _target_procedure(episode)
-    lines = [line for line in procedure.splitlines() if line.strip()]
 
     assert "Trace the flake" in procedure
     assert "Stabilize fixture" in procedure
