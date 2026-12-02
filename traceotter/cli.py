@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from .io import read_jsonl, write_json
-from .models import Episode, Labels, Outcome, Step
+from .models import Episode
 from .pipeline import ingest, run_pipeline
 from .quality import run_quality
 from .skills import consolidate_skills
@@ -238,57 +238,8 @@ def _roots_from_args(args: argparse.Namespace) -> list[Path]:
 
 
 def _episodes_from_jsonl(path: Path) -> list[Episode]:
-    episodes: list[Episode] = []
-    for item in read_jsonl(path):
-        steps = [
-            Step(
-                index=step["index"],
-                actor=step["actor"],
-                action_kind=step["action_kind"] if "action_kind" in step else step.get("actionKind", "other"),
-                summary=step["summary"],
-                command=step.get("command"),
-                files=step.get("files", []),
-                output_digest=step.get("outputDigest"),
-                grounded_in_evidence=bool(step.get("groundedInEvidence", False)),
-                reversible=bool(step.get("reversible", True)),
-                noisy=bool(step.get("noisy", False)),
-            )
-            for step in item.get("steps", [])
-        ]
-        outcome_data = item.get("outcome", {})
-        label_data = item.get("labels", {})
-        episodes.append(
-            Episode(
-                episode_id=item["episodeId"],
-                source=item["source"],
-                source_path=item["sourcePath"],
-                cwd=item.get("cwd", ""),
-                repo=item.get("repo", "unknown"),
-                started_at=item.get("startedAt"),
-                ended_at=item.get("endedAt"),
-                user_goal=item.get("userGoal", ""),
-                task_type=item.get("taskType", "unknown"),
-                scope=item.get("scope", "unknown"),
-                risk_class=item.get("riskClass", "medium"),
-                steps=steps,
-                outcome=Outcome(
-                    status=outcome_data.get("status", "unknown"),
-                    tests_run=outcome_data.get("testsRun", []),
-                    tests_passed=outcome_data.get("testsPassed"),
-                    committed=outcome_data.get("committed"),
-                    residual_risk=outcome_data.get("residualRisk", []),
-                ),
-                labels=Labels(
-                    should_imitate=bool(label_data.get("shouldImitate", False)),
-                    useful_skill_candidates=label_data.get("usefulSkillCandidates", []),
-                    failure_modes=label_data.get("failureModes", []),
-                    user_preference_signals=label_data.get("userPreferenceSignals", []),
-                    process_score=float(label_data.get("processScore", 0.0)),
-                    cost_efficiency_score=float(label_data.get("costEfficiencyScore", 0.0)),
-                ),
-            )
-        )
-    return episodes
+    """Reload episodes with every field, including the grounded outcome signals."""
+    return [Episode.from_dict(item) for item in read_jsonl(path)]
 
 
 def _emit(args: argparse.Namespace, payload: dict[str, object]) -> int:

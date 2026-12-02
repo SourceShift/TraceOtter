@@ -220,53 +220,10 @@ def _read_public_rows(path: Path) -> list[dict[str, Any]]:
 
 
 def _episode_from_traceotter_row(item: dict[str, Any], path: Path) -> Episode:
-    steps = [
-        Step(
-            index=step["index"],
-            actor=step["actor"],
-            action_kind=step["action_kind"] if "action_kind" in step else step.get("actionKind", "other"),
-            summary=step["summary"],
-            command=step.get("command"),
-            files=step.get("files", []),
-            output_digest=step.get("outputDigest"),
-            grounded_in_evidence=bool(step.get("groundedInEvidence", False)),
-            reversible=bool(step.get("reversible", True)),
-            noisy=bool(step.get("noisy", False)),
-        )
-        for step in item.get("steps", [])
-    ]
-    outcome_data = item.get("outcome", {})
-    label_data = item.get("labels", {})
-    return Episode(
-        episode_id=item["episodeId"],
-        source="local",
-        source_path=item.get("sourcePath", str(path)),
-        cwd=item.get("cwd", ""),
-        repo=item.get("repo", "unknown"),
-        started_at=item.get("startedAt"),
-        ended_at=item.get("endedAt"),
-        user_goal=item.get("userGoal", ""),
-        task_type=item.get("taskType", "unknown"),
-        scope=item.get("scope", "unknown"),
-        risk_class=item.get("riskClass", "medium"),
-        steps=steps,
-        artifacts=item.get("artifacts", []),
-        outcome=Outcome(
-            status=outcome_data.get("status", "unknown"),
-            tests_run=outcome_data.get("testsRun", []),
-            tests_passed=outcome_data.get("testsPassed"),
-            committed=outcome_data.get("committed"),
-            residual_risk=outcome_data.get("residualRisk", []),
-        ),
-        labels=Labels(
-            should_imitate=bool(label_data.get("shouldImitate", False)),
-            useful_skill_candidates=label_data.get("usefulSkillCandidates", []),
-            failure_modes=label_data.get("failureModes", []),
-            user_preference_signals=label_data.get("userPreferenceSignals", []),
-            process_score=float(label_data.get("processScore", 0.0)),
-            cost_efficiency_score=float(label_data.get("costEfficiencyScore", 0.0)),
-        ),
-    )
+    episode = Episode.from_dict(item)
+    episode.source = "local"
+    episode.source_path = item.get("sourcePath", str(path))
+    return episode
 
 
 def _normalize_steps(value: Any, user_goal: str) -> list[Step]:

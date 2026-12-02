@@ -42,6 +42,22 @@ class Step:
             "noisy": self.noisy,
         }
 
+    @classmethod
+    def from_dict(cls, data: JsonDict) -> Step:
+        """Exact inverse of :meth:`to_dict`; also reads the older key spellings."""
+        return cls(
+            index=int(data.get("index", 0)),
+            actor=data.get("actor", ""),
+            action_kind=data.get("action_kind", data.get("actionKind", "other")),
+            summary=data.get("summary", ""),
+            command=data.get("command"),
+            files=list(data.get("files") or []),
+            output_digest=data.get("output_digest", data.get("outputDigest")),
+            grounded_in_evidence=bool(data.get("groundedInEvidence", False)),
+            reversible=bool(data.get("reversible", True)),
+            noisy=bool(data.get("noisy", False)),
+        )
+
 
 @dataclass(slots=True)
 class Outcome:
@@ -80,6 +96,24 @@ class Outcome:
             "filesRead": self.files_read,
         }
 
+    @classmethod
+    def from_dict(cls, data: JsonDict) -> Outcome:
+        """Exact inverse of :meth:`to_dict`."""
+        return cls(
+            status=data.get("status", "unknown"),
+            tests_run=list(data.get("testsRun") or []),
+            tests_passed=data.get("testsPassed"),
+            committed=data.get("committed"),
+            residual_risk=list(data.get("residualRisk") or []),
+            input_tokens=int(data.get("inputTokens") or 0),
+            output_tokens=int(data.get("outputTokens") or 0),
+            cost_usd=float(data.get("costUsd") or 0.0),
+            tool_calls=int(data.get("toolCalls") or 0),
+            tool_errors=int(data.get("toolErrors") or 0),
+            files_written=list(data.get("filesWritten") or []),
+            files_read=list(data.get("filesRead") or []),
+        )
+
 
 @dataclass(slots=True)
 class Labels:
@@ -101,6 +135,19 @@ class Labels:
             "costEfficiencyScore": self.cost_efficiency_score,
             "groundingRatio": self.grounding_ratio,
         }
+
+    @classmethod
+    def from_dict(cls, data: JsonDict) -> Labels:
+        """Exact inverse of :meth:`to_dict`."""
+        return cls(
+            should_imitate=bool(data.get("shouldImitate", False)),
+            useful_skill_candidates=list(data.get("usefulSkillCandidates") or []),
+            failure_modes=list(data.get("failureModes") or []),
+            user_preference_signals=list(data.get("userPreferenceSignals") or []),
+            process_score=float(data.get("processScore") or 0.0),
+            cost_efficiency_score=float(data.get("costEfficiencyScore") or 0.0),
+            grounding_ratio=float(data.get("groundingRatio") or 0.0),
+        )
 
 
 @dataclass(slots=True)
@@ -139,6 +186,27 @@ class Episode:
             "outcome": self.outcome.to_dict(),
             "labels": self.labels.to_dict(),
         }
+
+    @classmethod
+    def from_dict(cls, data: JsonDict) -> Episode:
+        """Exact inverse of :meth:`to_dict`, so a reload keeps every grounded field."""
+        return cls(
+            episode_id=data["episodeId"],
+            source=data.get("source", "unknown"),
+            source_path=data.get("sourcePath", ""),
+            cwd=data.get("cwd", ""),
+            repo=data.get("repo", "unknown"),
+            started_at=data.get("startedAt"),
+            ended_at=data.get("endedAt"),
+            user_goal=data.get("userGoal", ""),
+            task_type=data.get("taskType", "unknown"),
+            scope=data.get("scope", "unknown"),
+            risk_class=data.get("riskClass", "medium"),
+            steps=[Step.from_dict(step) for step in data.get("steps") or []],
+            artifacts=list(data.get("artifacts") or []),
+            outcome=Outcome.from_dict(data.get("outcome") or {}),
+            labels=Labels.from_dict(data.get("labels") or {}),
+        )
 
 
 @dataclass(slots=True)
