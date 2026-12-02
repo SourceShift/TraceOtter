@@ -1,7 +1,8 @@
 """Optional LLM teacher/judge layer for polishing exported targets.
 
 Offline by default. Only active when --teacher <cmd> is passed or the
-TRACEOTTER_LLM_CMD env var is set. Keeps TraceOtter zero-dep and
+TRACEOTTER_LLM_CMD env var is set. The command is split like a shell line
+(``claude -p``, ``llm -m gpt-4o``) and receives the prompt on stdin. Keeps TraceOtter zero-dep and
 deterministic; the deterministic draft is the only thing exported when
 no teacher is configured.
 """
@@ -12,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -65,32 +67,26 @@ def polish_target(
             payload = json.loads(cached_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             payload = None
-        if payload and payload.get("draft") == draft_target and payload.get("output"):
-            return PolishResult(
-                output=payload["output"],
-                cached=True,
-                reason=payload.get("reason", "ok"),
-            )
+        # Only an accepted polish is a hit; older caches also stored rejections.
+        if (payload and payload.get("draft") == draft_target and payload.get("output")
+                and payload.get("reason", "ok") == "ok"):
+            return PolishResult(output=payload["output"], cached=True, reason="ok")
 
     run = runner if runner is not None else _run
     prompt = _build_prompt(episode, draft_target)
     try:
         raw = run(cmd, prompt)
-    except (OSError, subprocess.SubprocessError) as exc:
-        _write_cache(cached_path, draft_target, draft_target, reason=f"runner_error: {exc}")
+    except (OSError, subprocess.SubprocessError):
         return PolishResult(output=draft_target, cached=False, reason="runner_error")
 
     polished = (raw or "").strip()
     if not polished:
-        _write_cache(cached_path, draft_target, draft_target, reason="empty_output")
         return PolishResult(output=draft_target, cached=False, reason="empty_output")
 
     if not _is_grounded(polished, episode):
-        _write_cache(cached_path, draft_target, draft_target, reason="ungrounded")
         return PolishResult(output=draft_target, cached=False, reason="ungrounded")
 
     if not _preserves_verification(polished, episode):
-        _write_cache(cached_path, draft_target, draft_target, reason="verification_override")
         return PolishResult(output=draft_target, cached=False, reason="verification_override")
 
     _write_cache(cached_path, draft_target, polished, reason="ok")
@@ -147,7 +143,8 @@ def judge_pair(
 
 def _run(cmd: str, prompt: str) -> str:
     completed = subprocess.run(
-        [cmd, prompt],
+        shlex.split(cmd),
+        input=prompt,
         capture_output=True,
         text=True,
         timeout=_RUNNER_TIMEOUT_S,
