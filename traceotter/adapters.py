@@ -336,8 +336,8 @@ def _kind_from_tool(name: str, inp: dict[str, Any]) -> str:
     if name in _ORCH_TOOLS:
         return "orchestration"
     if name == "Bash":
-        cmd = inp.get("command") if isinstance(inp.get("command"), str) else ""
-        return "test" if is_verification_command(cmd) else "command"
+        cmd = inp.get("command")
+        return "test" if isinstance(cmd, str) and is_verification_command(cmd) else "command"
     if name == "TodoWrite":
         return "plan"
     return "other"
@@ -541,11 +541,34 @@ def _redact_episode(episode: Episode) -> Episode:
 
 
 def _episode_id(path: Path, rows: list[dict[str, Any]] | None = None) -> str:
+    """The same session gets the same id however its file is reached.
+
+    With a session id (Claude ``sessionId``, Codex ``session_meta`` id) the id is
+    that plus the file name, so symlinked or copied paths agree; a Claude
+    subagent transcript shares its parent's ``sessionId``, and the name keeps
+    the two apart. Without one, the resolved path decides.
+    """
     h = hashlib.sha256()
-    h.update(str(path).encode("utf-8"))
-    if rows:
-        h.update(json.dumps(rows[:3], sort_keys=True, default=str).encode("utf-8"))
+    session = _session_id(rows or [])
+    if session:
+        h.update(f"{session}\0{path.name}".encode("utf-8"))
+    else:
+        h.update(str(path.resolve()).encode("utf-8"))
+        if rows:
+            h.update(json.dumps(rows[:3], sort_keys=True, default=str).encode("utf-8"))
     return "ep_" + h.hexdigest()[:16]
+
+
+def _session_id(rows: list[dict[str, Any]]) -> str | None:
+    for row in rows[:20]:
+        if row.get("type") == "session_meta":
+            payload = row.get("payload")
+            value = (payload.get("id") or payload.get("session_id")) if isinstance(payload, dict) else None
+        else:
+            value = row.get("sessionId")
+        if isinstance(value, str) and value:
+            return value
+    return None
 
 
 def _repo_from_cwd(cwd: str) -> str:
@@ -1113,7 +1136,7 @@ def _ends_in_failure(rows: list[dict[str, Any]], failure_modes: list[str]) -> bo
     last = _last_tool_outcome(rows)
     if last is None or not last[0]:
         return False
-    errored, code, text = last
+    _, code, text = last
     return (code in _TIMEOUT_EXIT_CODES or bool(_TIMEOUT_TEXT_RE.search(text))
             or bool(_BLOCKED_TEXT_RE.search(text)))
 
