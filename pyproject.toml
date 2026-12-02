@@ -40,6 +40,16 @@ train = [
   "accelerate>=0.33",
   "peft>=0.12"
 ]
+# The trainers TraceOtter writes configs for; each runs as its own tool.
+llamafactory = [
+  "llamafactory>=0.9"     # traceotter train -> llamafactory-cli train
+]
+trl = [
+  "trl>=0.12"             # traceotter distill-onpolicy configs
+]
+verl = [
+  "verl>=0.4"             # traceotter reward --verl-dir artifacts
+]
 
 [project.scripts]
 traceotter = "traceotter.cli:main"
