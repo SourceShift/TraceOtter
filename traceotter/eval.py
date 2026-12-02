@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -89,7 +90,8 @@ def run_eval(episodes: list[Episode], predictions_path: Path, output_dir: Path, 
     write_json(output_dir / "route_confusion_matrix.json", confusion)
     write_json(output_dir / "process_scores.json", process_rows)
     write_jsonl(output_dir / "failed_cases.jsonl", failed_cases)
-    _append_regression_history(output_dir / "regression_history.jsonl", report)
+    _append_regression_history(output_dir / "regression_history.jsonl", report,
+                               _run_key(predictions_path, held_out))
     return EvalResult(report=report, output_dir=output_dir)
 
 
@@ -302,8 +304,18 @@ def _markdown_report(report: dict[str, Any]) -> str:
     )
 
 
-def _append_regression_history(path: Path, report: dict[str, Any]) -> None:
-    row = {"episodes": report["episodes"], **report["metrics"]}
+def _run_key(predictions_path: Path, episodes: list[Episode]) -> str:
+    """Same predictions over the same episodes: the same evaluation."""
+    h = hashlib.sha256(predictions_path.read_bytes())
+    h.update("\0".join(sorted(e.episode_id for e in episodes)).encode("utf-8"))
+    return h.hexdigest()[:16]
+
+
+def _append_regression_history(path: Path, report: dict[str, Any], run_key: str) -> None:
+    """One row per distinct evaluation; re-running the same one adds nothing."""
+    if path.exists() and any(row.get("runKey") == run_key for row in read_jsonl(path)):
+        return
+    row = {"runKey": run_key, "episodes": report["episodes"], **report["metrics"]}
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(row, sort_keys=True) + "\n")

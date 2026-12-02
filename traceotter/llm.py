@@ -19,10 +19,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from .io import state_dir
 from .models import Episode
 
 
-DEFAULT_CACHE_DIR = Path(".traceotter") / "llm-cache"
+DEFAULT_CACHE_DIR = state_dir() / "llm-cache"
 _PROMPT_VERSION = "llm-teacher-v1"
 _RUNNER_TIMEOUT_S = 60
 

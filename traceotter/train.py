@@ -8,6 +8,8 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .io import code_commit
+
 
 REQUIRED_CONFIG_FIELDS = {"model_name_or_path", "template", "cutoff_len", "output_dir", "dataset"}
 
@@ -144,7 +146,8 @@ def _write_run_metadata(
     suffix = 0
     while True:
         name = f"{base}Z" if suffix == 0 else f"{base}-{suffix}Z"
-        run_dir = Path(".traceotter") / "runs" / name
+        # Next to its dataset, not wherever the caller happens to be.
+        run_dir = dataset_dir / "runs" / name
         try:
             run_dir.mkdir(parents=True, exist_ok=False)
             break
@@ -169,7 +172,4 @@ def _write_run_metadata(
 
 
 def _git_commit() -> str | None:
-    completed = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True)
-    if completed.returncode != 0:
-        return None
-    return completed.stdout.strip()
+    return code_commit(short=True)

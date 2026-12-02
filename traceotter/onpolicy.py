@@ -2,17 +2,16 @@
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 from typing import Any
 
 from .exporters import _should_export_for_sft
-from .io import write_json, write_jsonl
+from .io import code_commit, state_dir, write_json, write_jsonl
 from .models import Episode
 from .redact import redact_text
 
 
-DEFAULT_OUT_DIR = Path(".traceotter/onpolicy")
+DEFAULT_OUT_DIR = state_dir() / "onpolicy"
 LOSS_TYPE = "reverse_kl"
 
 
@@ -130,9 +129,4 @@ def _simple_yaml(payload: dict[str, object]) -> str:
 
 
 def _git_commit() -> str | None:
-    if not Path(".git").exists():
-        return None
-    result = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True)
-    if result.returncode != 0:
-        return None
-    return result.stdout.strip()
+    return code_commit()
