@@ -46,31 +46,34 @@ Line numbers are as of `5f5416f`.
 
 ## Open — robustness (P2)
 
-8. `llm.py` `_run_teacher`:
+10. `llm.py` `_run_teacher`:
    - `--teacher "claude -p"` fails, because the whole string is used as one executable;
    - the prompt goes in argv, so it can exceed size limits.
    Split the command with `shlex` and pass the prompt on stdin.
-9. `llm.py` caching stores an error or a rejected output as the draft, so one transient failure
+11. `llm.py` caching stores an error or a rejected output as the draft, so one transient failure
    pins that target for good. Cache only accepted output.
-10. Default output dirs are relative to the current directory (`llm.py`, `train.py`,
+12. Default output dirs are relative to the current directory (`llm.py`, `train.py`,
     `onpolicy.py`, and the export config's `output_dir`), so outputs land wherever the caller
     happens to be.
-11. `eval.py` appends to the regression history on every run, so it is not idempotent, and
+13. `eval.py` appends to the regression history on every run, so it is not idempotent, and
     `train.py` crashes when `git` is missing.
-12. Skills are n-gram titles ("edit+edit") with three template procedures, and the pipeline
+14. Skills are n-gram titles ("edit+edit") with three template procedures, and the pipeline
     (`min_support=2`) and CLI (`1`) defaults disagree.
-13. Packaging: no extras for `trl` / `verl` / `llamafactory`, which `onpolicy.py`, `reward.py`
+15. Packaging: no extras for `trl` / `verl` / `llamafactory`, which `onpolicy.py`, `reward.py`
     and `train.py` target, and `traceotter.egg-info/SOURCES.txt` is stale.
-14. Docs:
+16. Docs:
     - `docs/roadmap/README.md` marks M1–M8 planned, though they are implemented;
     - the untracked `CLAUDE.md` lists 6 of the 14 subcommands;
     - the roadmap's `eval` example omits the required `--predictions`.
-15. `tests/test_traceotter.py:261` assigns an unused variable (lint F841).
+17. `tests/test_traceotter.py:261` assigns an unused variable (lint F841).
 
 ## Integration with mini-ork
 
-- **Data path:** run `mini-ork traceotter export` and pass the file with `--mini-ork-export FILE`.
-  The record schema is documented in mini-ork's `docs/TRACEOTTER.md`.
+- **Data path (done):** mini-ork's `mini-ork traceotter analytics|skills|dataset` exports
+  `mini-ork.episodes/v1` and runs this pipeline with `--mini-ork-export`, in this repo's
+  directory. TraceOtter's location comes from `TRACEOTTER_HOME` or `traceotter_home` in
+  `<MINI_ORK_HOME>/config/traceotter.yaml`, where `export.tier: secure` also limits the export
+  to allowlisted repos. The record schema is documented in mini-ork's `docs/TRACEOTTER.md`.
 - **Next, the other direction:** serve the trained route model
   (`saves/rp-researcher-qwen3-4b`, route accuracy 0.72 vs 0.0 base, n=150) behind a local
   OpenAI-compatible server. Register it in mini-ork as a shadow routing policy that records its
