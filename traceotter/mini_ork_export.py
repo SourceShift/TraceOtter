@@ -17,6 +17,7 @@ from .adapters import (
     REFERENCE_EPISODE_BUDGET_USD,
     _READ_TOOLS,
     _WRITE_TOOLS,
+    _candidate_skill_lines,
     _classify_task,
     _grounding_ratio,
     _kind_from_tool,
@@ -30,6 +31,9 @@ EXPORT_SCHEMA = "mini-ork.episodes/v1"
 # mini-ork task classes that are implementation work under TraceOtter's names.
 _TASK_TYPES = {"code_fix": "code_fix", "framework_edit": "implementation", "bug_fix": "bug_fix"}
 _TEST_VERIFIER_HINTS = ("test", "spec")
+# A node's role as a step kind, for nodes exported without a transcript.
+_NODE_KINDS = {"classifier": "plan", "planner": "plan", "researcher": "search", "implementer": "edit",
+               "reviewer": "read", "verifier": "test"}
 
 
 def is_mini_ork_export(path: Path) -> bool:
@@ -57,11 +61,38 @@ def parse_mini_ork_export(path: Path) -> list[Episode]:
     return episodes
 
 
-def _transcript_steps(nodes: list[dict[str, Any]]) -> tuple[list[Step], dict[str, Any]]:
+def _node_step(index: int, node: dict[str, Any], diff_files: list[str],
+               verifiers: list[dict[str, Any]]) -> Step | None:
+    """One step for a node that ran but left no transcript, from its own record."""
+    node_type = node.get("node_type")
+    if not node_type:
+        return None
+    status = str(node.get("status") or "unknown")
+    kind = _NODE_KINDS.get(str(node_type), "other")
+    summary = f"{node_type} {status}"
+    files: list[str] = []
+    if kind == "edit" and diff_files:
+        files = diff_files
+        summary += ": " + ", ".join(diff_files[:5])
+    elif kind == "test" and verifiers:
+        summary += ": " + ", ".join(f"{v.get('name')} {v.get('verdict')}" for v in verifiers[:6])
+    return Step(index=index, actor=str(node_type), action_kind=kind, summary=summary, files=files,
+                grounded_in_evidence=status == "success")
+
+
+def _transcript_steps(nodes: list[dict[str, Any]], diff_files: list[str] | None = None,
+                      verifiers: list[dict[str, Any]] | None = None) -> tuple[list[Step], dict[str, Any]]:
     steps: list[Step] = []
     stats: dict[str, Any] = {"tool_calls": 0, "tool_errors": 0, "written": [], "read": []}
     for node in nodes:
         actor = str(node.get("node_id") or node.get("node_type") or "agent")
+        if not node.get("transcript"):
+            # Many runs keep only node records. The node still ran, and its
+            # status, the diff and the verifier verdicts say what it did.
+            step = _node_step(len(steps), node, diff_files or [], verifiers or [])
+            if step is not None:
+                steps.append(step)
+            continue
         for message in node.get("transcript") or []:
             for block in message.get("blocks") or []:
                 kind = block.get("type")
@@ -109,8 +140,10 @@ def _diff_files(diff: str) -> list[str]:
 def episode_from_record(record: dict[str, Any], path: Path) -> Episode:
     """Map one ``mini-ork.episodes/v1`` record to an episode."""
     run_id = str(record["run_id"])
-    steps, stats = _transcript_steps(record.get("nodes") or [])
     verifiers = record.get("verifiers") or []
+    steps, stats = _transcript_steps(record.get("nodes") or [], _diff_files(record.get("diff") or ""), verifiers)
+    recipe = str(record.get("recipe") or "")
+    candidates = _candidate_skill_lines(steps) + ([f"recipe:{recipe}"] if recipe else [])
     label = record.get("label") or {}
     run_verdict = str((record.get("run_verdict") or {}).get("verdict") or "").lower()
     if label.get("imitate") or run_verdict == "pass":
@@ -151,6 +184,7 @@ def episode_from_record(record: dict[str, Any], path: Path) -> Episode:
         labels=Labels(
             should_imitate=bool(label.get("imitate")),
             failure_modes=failure_modes,
+            useful_skill_candidates=candidates,
             process_score=round(sum(rewards) / len(rewards), 4) if rewards else 0.0,
             cost_efficiency_score=max(0.0, min(1.0, 1.0 - cost / REFERENCE_EPISODE_BUDGET_USD)),
             grounding_ratio=_grounding_ratio(steps),

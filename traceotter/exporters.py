@@ -58,6 +58,10 @@ def export_llamafactory(
 def _should_export_for_sft(episode: Episode) -> bool:
     if episode.outcome.status in {"failed", "crash"}:
         return False
+    if episode.source == "mini_ork_run":
+        # mini-ork labels each run from its verifier evidence, so that label
+        # decides; a run it left unlabelled is not a positive example.
+        return episode.labels.should_imitate and not episode.labels.failure_modes
     if episode.outcome.status == "completed":
         # A "completed" trace is only a positive example with verification and no
         # negative signals — finishing alone is not enough (BUG-001).
