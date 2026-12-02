@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import hashlib
-from collections import defaultdict
+from collections import Counter, defaultdict
 
+from .adapters import _command_family
 from .models import Episode, Skill
 
 
@@ -56,7 +57,7 @@ def consolidate_skills(episodes: list[Episode], min_support: int = 2) -> list[Sk
                 skill_id=skill_id,
                 title=title,
                 trigger=_trigger_for(category),
-                procedure=_procedure_for(category),
+                procedure=_procedure_for(category, title, source_episodes),
                 verification=_verification_for(source_episodes, support),
                 source_episode_ids=source_ids,
                 confidence=confidence,
@@ -81,6 +82,8 @@ def _categorize(title: str) -> str:
     low = title.lower()
     if low.startswith("cmd:"):
         return "verification"
+    if low.startswith("recipe:"):
+        return "route"
     if "search-then-edit" in low or "edit-then-test" in low or "read-then-test" in low:
         return "process_pattern"
     if "+" in low:
@@ -93,26 +96,61 @@ def _trigger_for(category: str) -> str:
         return "After editing code or running tools, record the smallest verification command and its outcome."
     if category == "process_pattern":
         return "When the current task resembles the action sequence that produced this pattern."
+    if category == "route":
+        return "When the task is the kind the supporting runs were routed to this recipe for."
     return "When the current task resembles the supporting episodes."
 
 
-def _procedure_for(category: str) -> list[str]:
+# What each step kind asks of the agent, for procedures spelled from a pattern.
+_KIND_STEPS = {
+    "plan": "Plan the change before touching files.",
+    "search": "Search the codebase for the code involved.",
+    "read": "Read the files the change depends on.",
+    "edit": "Edit the files.",
+    "test": "Run the focused verification.",
+    "command": "Run the shell command the step needs.",
+    "orchestration": "Delegate the sub-task to an agent.",
+    "artifact": "Write the artifact.",
+}
+
+
+def _procedure_for(category: str, title: str, episodes: list[Episode]) -> list[str]:
+    """The procedure the supporting episodes show, not a fixed template."""
     if category == "verification":
-        return [
-            "Identify the smallest relevant verification command from the supporting episodes.",
-            "Run the focused test or static check.",
-            "Record exact command, result, and any skipped checks.",
-        ]
+        command = _commonest_command(title.split(":", 1)[1], episodes)
+        run = f"Run `{command}`, or its narrowest equivalent for the change." if command else (
+            "Run the focused test or static check.")
+        return [run, "Record exact command, result, and any skipped checks."]
+    if category == "route":
+        steps = [f"Route the task to the `{title.split(':', 1)[1]}` recipe."]
+        order = _commonest_actor_order(episodes)
+        if order:
+            steps.append("Its runs went " + " -> ".join(order) + ".")
+        return steps + ["Verify before promotion."]
     if category == "process_pattern":
-        return [
-            "Follow the observed action sequence demonstrated by the supporting episodes.",
-            "Inspect the supporting episodes for grounded context before applying.",
-            "Verify before promotion.",
-        ]
+        kinds = title.replace("-then-", "+").split("+")
+        steps = [_KIND_STEPS.get(kind, f"Do the {kind} step.") for kind in kinds]
+        if "test" not in kinds:
+            steps.append("Verify before promotion.")
+        return steps
     return [
         "Apply the procedure demonstrated by the supporting episodes.",
         "Verify before promotion.",
     ]
+
+
+def _commonest_command(family: str, episodes: list[Episode]) -> str | None:
+    commands = Counter(step.command.strip() for episode in episodes for step in episode.steps
+                       if step.command and _command_family(step.command) == family)
+    return commands.most_common(1)[0][0] if commands else None
+
+
+def _commonest_actor_order(episodes: list[Episode]) -> list[str]:
+    orders: Counter[tuple[str, ...]] = Counter()
+    for episode in episodes:
+        actors = [step.actor for step in episode.steps]
+        orders[tuple(a for i, a in enumerate(actors) if i == 0 or actors[i - 1] != a)] += 1
+    return list(orders.most_common(1)[0][0]) if orders else []
 
 
 def _verification_for(episodes: list[Episode], support: int) -> list[str]:

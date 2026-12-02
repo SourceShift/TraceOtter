@@ -1025,6 +1025,9 @@ def _has_redundant_loop(steps: list[Step]) -> bool:
     return False
 
 
+_NON_PROCEDURE_KINDS = frozenset({"message", "final", "other", "narrative", "chat", "filler"})
+
+
 def _candidate_skill_lines(steps: list[Step]) -> list[str]:
     """Deterministically mine skill candidates from episode step structure.
 
@@ -1045,7 +1048,9 @@ def _candidate_skill_lines(steps: list[Step]) -> list[str]:
 
     kinds: list[str] = [step.action_kind for step in steps]
     for prev, curr in zip(kinds, kinds[1:]):
-        candidates.add(f"{prev}+{curr}")
+        # "edit+edit" and "command+message" describe nothing a skill can teach.
+        if prev != curr and prev not in _NON_PROCEDURE_KINDS and curr not in _NON_PROCEDURE_KINDS:
+            candidates.add(f"{prev}+{curr}")
 
     seen_families: set[str] = set()
     for step in steps:

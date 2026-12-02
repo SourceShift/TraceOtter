@@ -39,7 +39,7 @@ def main() -> int:
     p_skills = sub.add_parser("consolidate", help="Create MemP-style procedural skills from episodes.jsonl")
     p_skills.add_argument("--episodes", required=True, type=Path)
     p_skills.add_argument("--out", required=True, type=Path)
-    p_skills.add_argument("--min-support", type=int, default=1)
+    p_skills.add_argument("--min-support", type=int, default=2)
 
     p_export = sub.add_parser("export-llamafactory", help="Export LLaMA-Factory SFT dataset and config")
     p_export.add_argument("--episodes", required=True, type=Path)
